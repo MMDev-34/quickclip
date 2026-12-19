@@ -1,0 +1,6 @@
+{
+  "name": "QuickClip",
+  "description": "Real-time temporary clipboard-sharing rooms for college students, verified by ZPRN.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,821 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.uid is string && request.auth.uid.size() > 0;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email == 'peter34wilson@gmail.com';
+    }
+
+    function isOwner(uid) {
+      return isVerifiedUser() && request.auth.uid == uid;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidRoomCode(code) {
+      return code is string && code.size() == 6 && code.matches('^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{6}$');
+    }
+
+    function isValidZprn(zprn) {
+      return zprn is string && zprn.size() >= 6 && zprn.size() <= 20 && zprn.matches('^[A-Z0-9]{6,20}$');
+    }
+
+    function isValidClipId(id) {
+      return id is string && id.size() >= 8 && id.size() <= 64 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmail(email) {
+      return email is string &&
+        email.size() >= 3 &&
+        email.size() <= 120 &&
+        email.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$');
+    }
+
+    function roomPath(roomCode) {
+      return /databases/$(database)/documents/rooms/$(roomCode);
+    }
+
+    function roomData(roomCode) {
+      return get(roomPath(roomCode)).data;
+    }
+
+    function roomExists(roomCode) {
+      return exists(roomPath(roomCode));
+    }
+
+    function isRoomCreator(roomCode) {
+      return isVerifiedUser() && roomExists(roomCode) && roomData(roomCode).creatorUid == request.auth.uid;
+    }
+
+    function isRoomMember(roomCode) {
+      return isVerifiedUser() && exists(/databases/$(database)/documents/rooms/$(roomCode)/participants/$(request.auth.uid));
+    }
+
+    function isRoomBanned(roomCode) {
+      return isVerifiedUser() && exists(/databases/$(database)/documents/rooms/$(roomCode)/banned/$(request.auth.uid));
+    }
+
+    function isRoomActive(roomCode) {
+      return roomExists(roomCode) &&
+        roomData(roomCode).status == 'active' &&
+        request.time < roomData(roomCode).expiresAt;
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'zprn', 'fullName', 'department', 'year', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'uid', 'zprn', 'fullName', 'firstName', 'middleName', 'surname',
+          'department', 'year', 'email', 'updatedAt'
+        ]) &&
+        data.uid is string && data.uid == userId && data.uid == request.auth.uid &&
+        isValidZprn(data.zprn) &&
+        data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 80 &&
+        (!('firstName' in data) || (data.firstName is string && data.firstName.size() >= 1 && data.firstName.size() <= 40)) &&
+        (!('middleName' in data) || (data.middleName is string && data.middleName.size() <= 40)) &&
+        (!('surname' in data) || (data.surname is string && data.surname.size() <= 40)) &&
+        data.department is string && data.department.size() >= 2 && data.department.size() <= 80 &&
+        data.year is string && data.year.size() >= 2 && data.year.size() <= 40 &&
+        (!('email' in data) || isValidEmail(data.email)) &&
+        data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidRoom(data, roomCode) {
+      return data.keys().hasAll([
+          'code', 'name', 'creatorUid', 'creatorZprn', 'creatorName',
+          'status', 'hasPassword', 'isLocked', 'allowParticipantPosts',
+          'maxTextBytes', 'inactivityTtlMs', 'createdAt', 'lastActivityAt', 'expiresAt'
+        ]) &&
+        data.keys().hasOnly([
+          'code', 'name', 'creatorUid', 'creatorZprn', 'creatorName',
+          'status', 'hasPassword', 'isLocked', 'allowParticipantPosts',
+          'maxTextBytes', 'inactivityTtlMs', 'createdAt', 'lastActivityAt', 'expiresAt'
+        ]) &&
+        isValidRoomCode(data.code) && data.code == roomCode &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+        isValidId(data.creatorUid) &&
+        isValidZprn(data.creatorZprn) &&
+        data.creatorName is string && data.creatorName.size() >= 2 && data.creatorName.size() <= 80 &&
+        data.status in ['active', 'expired'] &&
+        data.hasPassword is bool &&
+        data.isLocked is bool &&
+        data.allowParticipantPosts is bool &&
+        data.maxTextBytes is int && data.maxTextBytes in [16384, 20480] &&
+        data.inactivityTtlMs is int && data.inactivityTtlMs >= 3600000 && data.inactivityTtlMs <= 604800000 &&
+        data.createdAt is timestamp &&
+        data.lastActivityAt is timestamp &&
+        data.expiresAt is timestamp &&
+        data.expiresAt <= request.time + duration.value(7, 'd') + duration.value(10, 'm');
+    }
+
+    function isValidRoomSecurity(data, roomCode) {
+      return data.keys().hasAll(['roomCode', 'creatorUid', 'passwordHash', 'updatedAt']) &&
+        data.keys().hasOnly(['roomCode', 'creatorUid', 'passwordHash', 'creatorKeyHash', 'updatedAt']) &&
+        isValidRoomCode(data.roomCode) && data.roomCode == roomCode &&
+        isValidId(data.creatorUid) && data.creatorUid == request.auth.uid &&
+        data.passwordHash is string && data.passwordHash.size() <= 128 &&
+        (!('creatorKeyHash' in data) || isValidHex64(data.creatorKeyHash)) &&
+        data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidRoomCreatorClaim(data, roomCode, claimUid) {
+      return data.keys().hasAll(['uid', 'roomCode', 'proof', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'roomCode', 'proof', 'createdAt']) &&
+        isValidId(data.uid) && data.uid == claimUid && data.uid == request.auth.uid &&
+        isValidRoomCode(data.roomCode) && data.roomCode == roomCode &&
+        data.proof is string && (data.proof == '' || isValidHex64(data.proof)) &&
+        data.createdAt is timestamp && data.createdAt == request.time;
+    }
+
+    function isValidParticipant(data, roomCode, participantUid) {
+      return data.keys().hasAll([
+          'uid', 'roomCode', 'zprn', 'fullName', 'department', 'year',
+          'isCreator', 'passcodeProof', 'online', 'joinedAt', 'lastSeenAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'roomCode', 'zprn', 'fullName', 'department', 'year',
+          'isCreator', 'passcodeProof', 'online', 'joinedAt', 'lastSeenAt'
+        ]) &&
+        isValidId(data.uid) && data.uid == participantUid &&
+        isValidRoomCode(data.roomCode) && data.roomCode == roomCode &&
+        isValidZprn(data.zprn) &&
+        data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 80 &&
+        data.department is string && data.department.size() >= 2 && data.department.size() <= 80 &&
+        data.year is string && data.year.size() >= 2 && data.year.size() <= 40 &&
+        data.isCreator is bool &&
+        data.passcodeProof is string && data.passcodeProof.size() <= 128 &&
+        data.online is bool &&
+        data.joinedAt is timestamp &&
+        data.lastSeenAt is timestamp;
+    }
+
+    function isValidBanned(data, roomCode, bannedUid) {
+      return data.keys().hasAll(['uid', 'roomCode', 'bannedByUid', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'roomCode', 'bannedByUid', 'createdAt']) &&
+        isValidId(data.uid) && data.uid == bannedUid &&
+        isValidRoomCode(data.roomCode) && data.roomCode == roomCode &&
+        isValidId(data.bannedByUid) && data.bannedByUid == request.auth.uid &&
+        data.createdAt is timestamp && data.createdAt == request.time;
+    }
+
+    function isValidClip(data, roomCode, clipId) {
+      return data.keys().hasAll([
+          'id', 'roomCode', 'authorUid', 'authorZprn', 'authorName',
+          'authorDepartment', 'title', 'content', 'language',
+          'sizeBytes', 'pinned', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'roomCode', 'authorUid', 'authorZprn', 'authorName',
+          'authorDepartment', 'title', 'content', 'language',
+          'sizeBytes', 'pinned', 'createdAt'
+        ]) &&
+        isValidClipId(data.id) && data.id == clipId &&
+        isValidRoomCode(data.roomCode) && data.roomCode == roomCode &&
+        isValidId(data.authorUid) &&
+        isValidZprn(data.authorZprn) &&
+        data.authorName is string && data.authorName.size() >= 2 && data.authorName.size() <= 80 &&
+        data.authorDepartment is string && data.authorDepartment.size() >= 2 && data.authorDepartment.size() <= 80 &&
+        data.title is string && data.title.size() <= 80 &&
+        data.content is string && data.content.size() >= 1 && data.content.size() <= 20480 &&
+        data.language in ['plain', 'code', 'link'] &&
+        data.sizeBytes is int && data.sizeBytes >= 1 && data.sizeBytes <= 20480 &&
+        data.pinned is bool &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidRoomBoard(data, roomCode) {
+      return data.keys().hasAll([
+          'roomCode', 'content', 'sizeBytes', 'updatedByUid', 'updatedByZprn', 'updatedByName', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'roomCode', 'content', 'sizeBytes', 'updatedByUid', 'updatedByZprn', 'updatedByName', 'updatedAt'
+        ]) &&
+        isValidRoomCode(data.roomCode) && data.roomCode == roomCode &&
+        data.content is string && data.content.size() <= 20480 &&
+        data.sizeBytes is int && data.sizeBytes >= 0 && data.sizeBytes <= 20480 &&
+        isValidId(data.updatedByUid) && data.updatedByUid == request.auth.uid &&
+        isValidZprn(data.updatedByZprn) &&
+        data.updatedByName is string && data.updatedByName.size() >= 2 && data.updatedByName.size() <= 80 &&
+        data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidRoomActivity(data, roomCode, activityId) {
+      return data.keys().hasAll([
+          'id', 'roomCode', 'actorUid', 'actorZprn', 'actorName', 'action', 'detail', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'roomCode', 'actorUid', 'actorZprn', 'actorName', 'action', 'detail', 'createdAt'
+        ]) &&
+        isValidClipId(data.id) && data.id == activityId &&
+        isValidRoomCode(data.roomCode) && data.roomCode == roomCode &&
+        isValidId(data.actorUid) && data.actorUid == request.auth.uid &&
+        isValidZprn(data.actorZprn) &&
+        data.actorName is string && data.actorName.size() >= 2 && data.actorName.size() <= 80 &&
+        data.action in [
+          'created', 'connected', 'left', 'board_saved', 'board_cleared',
+          'settings_updated', 'timer_extended', 'kicked', 'expired'
+        ] &&
+        data.detail is string && data.detail.size() >= 1 && data.detail.size() <= 120 &&
+        data.createdAt is timestamp && data.createdAt == request.time;
+    }
+
+    function isValidUserSavedText(data, userId, itemId) {
+      return data.keys().hasAll([
+          'id', 'uid', 'roomCode', 'roomName', 'content', 'sizeBytes', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'uid', 'roomCode', 'roomName', 'content', 'sizeBytes', 'createdAt'
+        ]) &&
+        isValidClipId(data.id) && data.id == itemId &&
+        isValidId(data.uid) && data.uid == userId && data.uid == request.auth.uid &&
+        data.roomCode is string && (data.roomCode.size() == 0 || isValidRoomCode(data.roomCode)) &&
+        data.roomName is string && data.roomName.size() <= 60 &&
+        data.content is string && data.content.size() >= 1 && data.content.size() <= 20480 &&
+        data.sizeBytes is int && data.sizeBytes >= 1 && data.sizeBytes <= 20480 &&
+        data.createdAt is timestamp && data.createdAt == request.time;
+    }
+
+    function isValidFeedback(data, feedbackId) {
+      return data.keys().hasAll([
+          'id', 'uid', 'senderName', 'category', 'message', 'rating', 'status', 'page', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'uid', 'zprn', 'senderName', 'senderEmail', 'category', 'message',
+          'rating', 'status', 'adminNote', 'page', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidClipId(data.id) && data.id == feedbackId &&
+        isValidId(data.uid) &&
+        (!('zprn' in data) || data.zprn == '' || isValidZprn(data.zprn)) &&
+        data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 80 &&
+        (!('senderEmail' in data) || data.senderEmail == '' || isValidEmail(data.senderEmail)) &&
+        data.category in ['general', 'bug', 'feature', 'ux'] &&
+        data.message is string && data.message.size() >= 3 && data.message.size() <= 2000 &&
+        data.rating is int && data.rating >= 1 && data.rating <= 5 &&
+        data.status in ['new', 'reviewed', 'resolved'] &&
+        (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 500)) &&
+        data.page is string && data.page.size() >= 1 && data.page.size() <= 120 &&
+        data.createdAt is timestamp &&
+        (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidBannedStudent(data, zprn) {
+      return data.keys().hasAll(['zprn', 'reason', 'bannedByEmail', 'createdAt']) &&
+        data.keys().hasOnly(['zprn', 'reason', 'bannedByEmail', 'createdAt']) &&
+        isValidZprn(data.zprn) && data.zprn == zprn &&
+        data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 300 &&
+        isValidEmail(data.bannedByEmail) &&
+        data.createdAt is timestamp && data.createdAt == request.time;
+    }
+
+    function isValidSiteVisit(data, visitId) {
+      return data.keys().hasAll(['id', 'uid', 'path', 'device', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'uid', 'zprn', 'path', 'device', 'createdAt']) &&
+        isValidClipId(data.id) && data.id == visitId &&
+        isValidId(data.uid) && data.uid == request.auth.uid &&
+        (!('zprn' in data) || data.zprn == '' || isValidZprn(data.zprn)) &&
+        data.path is string && data.path.size() >= 1 && data.path.size() <= 120 &&
+        data.device in ['desktop', 'mobile'] &&
+        data.createdAt is timestamp && data.createdAt == request.time;
+    }
+
+    function isValidAccountEvent(data, eventId) {
+      return data.keys().hasAll(['id', 'actorUid', 'eventType', 'detail', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'actorUid', 'zprn', 'studentName', 'eventType', 'detail', 'createdAt']) &&
+        isValidClipId(data.id) && data.id == eventId &&
+        isValidId(data.actorUid) && data.actorUid == request.auth.uid &&
+        (!('zprn' in data) || data.zprn == '' || isValidZprn(data.zprn)) &&
+        (!('studentName' in data) || (data.studentName is string && data.studentName.size() <= 80)) &&
+        data.eventType in [
+          'student_login', 'account_added', 'account_updated', 'account_deleted',
+          'account_banned', 'account_unbanned', 'account_self_deleted'
+        ] &&
+        data.detail is string && data.detail.size() >= 1 && data.detail.size() <= 200 &&
+        data.createdAt is timestamp && data.createdAt == request.time;
+    }
+
+    function isValidProfileChangeRequest(data, requestId) {
+      return data.keys().hasAll([
+          'id', 'uid', 'zprn', 'currentName', 'currentDepartment', 'currentYear',
+          'requestedFirstName', 'requestedSurname', 'requestedDepartment', 'requestedYear',
+          'status', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'uid', 'zprn', 'currentName', 'currentDepartment', 'currentYear',
+          'requestedFirstName', 'requestedMiddleName', 'requestedSurname',
+          'requestedDepartment', 'requestedYear', 'reason', 'status', 'adminNote',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidClipId(data.id) && data.id == requestId &&
+        isValidId(data.uid) &&
+        isValidZprn(data.zprn) &&
+        data.currentName is string && data.currentName.size() >= 2 && data.currentName.size() <= 80 &&
+        data.currentDepartment is string && data.currentDepartment.size() >= 2 && data.currentDepartment.size() <= 80 &&
+        data.currentYear is string && data.currentYear.size() >= 2 && data.currentYear.size() <= 40 &&
+        data.requestedFirstName is string && data.requestedFirstName.size() >= 1 && data.requestedFirstName.size() <= 40 &&
+        (!('requestedMiddleName' in data) || (data.requestedMiddleName is string && data.requestedMiddleName.size() <= 40)) &&
+        data.requestedSurname is string && data.requestedSurname.size() >= 1 && data.requestedSurname.size() <= 40 &&
+        data.requestedDepartment is string && data.requestedDepartment.size() >= 2 && data.requestedDepartment.size() <= 80 &&
+        data.requestedYear is string && data.requestedYear.size() >= 2 && data.requestedYear.size() <= 40 &&
+        (!('reason' in data) || (data.reason is string && data.reason.size() <= 400)) &&
+        data.status in ['pending', 'approved', 'rejected'] &&
+        (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 400)) &&
+        data.createdAt is timestamp &&
+        (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidHex32(val) {
+      return val is string && val.size() == 32 && val.matches('^[a-f0-9]{32}$');
+    }
+
+    function isValidHex64(val) {
+      return val is string && val.size() == 64 && val.matches('^[a-f0-9]{64}$');
+    }
+
+    function hasStudentPinSession(zprn) {
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/studentAccounts/$(zprn)/sessions/$(request.auth.uid));
+    }
+
+    match /feedback/{feedbackId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidClipId(feedbackId) && isVerifiedUser() &&
+        isValidFeedback(incoming(), feedbackId) &&
+        incoming().uid == request.auth.uid &&
+        incoming().status == 'new' &&
+        !('adminNote' in incoming()) &&
+        incoming().createdAt == request.time;
+      allow update: if isValidClipId(feedbackId) && isAdmin() &&
+        isValidFeedback(incoming(), feedbackId) &&
+        incoming().id == existing().id &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'updatedAt']);
+      allow delete: if isValidClipId(feedbackId) && isAdmin();
+    }
+
+    match /bannedStudents/{zprn} {
+      allow get: if isValidZprn(zprn) && isVerifiedUser();
+      allow list: if isAdmin();
+      allow create, update: if isValidZprn(zprn) && isAdmin() && isValidBannedStudent(incoming(), zprn);
+      allow delete: if isValidZprn(zprn) && isAdmin();
+    }
+
+    match /siteVisits/{visitId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidClipId(visitId) && isVerifiedUser() && isValidSiteVisit(incoming(), visitId);
+      allow update: if false;
+      allow delete: if isValidClipId(visitId) && isAdmin();
+    }
+
+    match /accountEvents/{eventId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidClipId(eventId) && isVerifiedUser() && isValidAccountEvent(incoming(), eventId);
+      allow update: if false;
+      allow delete: if isValidClipId(eventId) && isAdmin();
+    }
+
+    match /profileChangeRequests/{requestId} {
+      allow get: if isValidClipId(requestId) && (isAdmin() || (isVerifiedUser() && existing().uid == request.auth.uid));
+      allow list: if isAdmin() || (isVerifiedUser() && existing().uid == request.auth.uid);
+      allow create: if isValidClipId(requestId) && isVerifiedUser() &&
+        isValidProfileChangeRequest(incoming(), requestId) &&
+        incoming().uid == request.auth.uid &&
+        incoming().status == 'pending' &&
+        !('adminNote' in incoming()) &&
+        incoming().createdAt == request.time;
+      allow update: if isValidClipId(requestId) && isAdmin() &&
+        isValidProfileChangeRequest(incoming(), requestId) &&
+        incoming().id == existing().id &&
+        incoming().uid == existing().uid &&
+        incoming().zprn == existing().zprn &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'updatedAt']);
+      allow delete: if isValidClipId(requestId) && isAdmin();
+    }
+
+    function isValidStudentAccount(data, zprn) {
+      return data.keys().hasAll([
+          'zprn', 'fullName', 'department', 'year', 'pinSalt', 'recoverySalt', 'ownerUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'zprn', 'fullName', 'department', 'year', 'pinSalt', 'recoverySalt', 'ownerUid', 'emailLinked', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidZprn(data.zprn) && data.zprn == zprn &&
+        data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 80 &&
+        data.department is string && data.department.size() >= 2 && data.department.size() <= 80 &&
+        data.year is string && data.year.size() >= 2 && data.year.size() <= 40 &&
+        isValidHex32(data.pinSalt) &&
+        isValidHex32(data.recoverySalt) &&
+        isValidId(data.ownerUid) &&
+        (!('emailLinked' in data) || data.emailLinked is bool) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStudentSecret(data, zprn) {
+      return data.keys().hasAll([
+          'zprn', 'ownerUid', 'pinHash', 'recoveryHash', 'recoveryProof', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'zprn', 'ownerUid', 'pinHash', 'recoveryHash', 'recoveryProof', 'updatedAt'
+        ]) &&
+        isValidZprn(data.zprn) && data.zprn == zprn &&
+        isValidId(data.ownerUid) && data.ownerUid == request.auth.uid &&
+        isValidHex64(data.pinHash) &&
+        isValidHex64(data.recoveryHash) &&
+        data.recoveryProof is string && (data.recoveryProof == '' || isValidHex64(data.recoveryProof)) &&
+        data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidStudentEmail(data, zprn) {
+      return data.keys().hasAll([
+          'zprn', 'ownerUid', 'email', 'emailVerified', 'verifiedAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'zprn', 'ownerUid', 'email', 'emailVerified', 'verifiedAt', 'updatedAt'
+        ]) &&
+        isValidZprn(data.zprn) && data.zprn == zprn &&
+        isValidId(data.ownerUid) && data.ownerUid == request.auth.uid &&
+        isValidEmail(data.email) &&
+        data.emailVerified is bool && data.emailVerified == true &&
+        data.verifiedAt is timestamp &&
+        data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidStudentSession(data, zprn, sessionUid) {
+      return data.keys().hasAll(['uid', 'zprn', 'pinProof', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'zprn', 'pinProof', 'createdAt']) &&
+        isValidId(data.uid) && data.uid == sessionUid && data.uid == request.auth.uid &&
+        isValidZprn(data.zprn) && data.zprn == zprn &&
+        isValidHex64(data.pinProof) &&
+        data.createdAt is timestamp && data.createdAt == request.time;
+    }
+
+    match /studentAccounts/{zprn} {
+      allow get: if isValidZprn(zprn) && (isVerifiedUser() || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidZprn(zprn) && isVerifiedUser() &&
+        isValidStudentAccount(incoming(), zprn) &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidZprn(zprn) && isValidStudentAccount(incoming(), zprn) && (
+        (isAdmin() &&
+          incoming().zprn == existing().zprn &&
+          incoming().pinSalt == existing().pinSalt &&
+          incoming().recoverySalt == existing().recoverySalt &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'fullName', 'department', 'year', 'updatedAt'
+          ])) ||
+        (isVerifiedUser() &&
+          incoming().zprn == existing().zprn &&
+          incoming().department == existing().department &&
+          incoming().year == existing().year &&
+          incoming().recoverySalt == existing().recoverySalt &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().ownerUid == request.auth.uid &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'fullName', 'pinSalt', 'emailLinked', 'ownerUid', 'updatedAt'
+          ]) &&
+          hasStudentPinSession(zprn) && (
+            (
+              incoming().fullName == existing().fullName &&
+              incoming().pinSalt == existing().pinSalt
+            ) ||
+            (
+              existing().ownerUid == request.auth.uid
+            ) ||
+            (
+              incoming().fullName == existing().fullName &&
+              get(/databases/$(database)/documents/studentAccounts/$(zprn)/private/secret).data.ownerUid == request.auth.uid &&
+              get(/databases/$(database)/documents/studentAccounts/$(zprn)/private/secret).data.recoveryProof ==
+                get(/databases/$(database)/documents/studentAccounts/$(zprn)/private/secret).data.recoveryHash
+            )
+          ))
+      );
+      allow delete: if isValidZprn(zprn) && (
+        isAdmin() ||
+        (isVerifiedUser() && existing().ownerUid == request.auth.uid && hasStudentPinSession(zprn))
+      );
+
+      match /private/{docId} {
+        allow get: if isValidZprn(zprn) && docId == 'email' && (
+          isAdmin() ||
+          (isVerifiedUser() && hasStudentPinSession(zprn))
+        );
+        allow list: if false;
+        allow create: if isValidZprn(zprn) && isVerifiedUser() && (
+          (docId == 'secret' &&
+            exists(/databases/$(database)/documents/studentAccounts/$(zprn)) &&
+            get(/databases/$(database)/documents/studentAccounts/$(zprn)).data.ownerUid == request.auth.uid &&
+            isValidStudentSecret(incoming(), zprn) &&
+            incoming().recoveryProof == '') ||
+          (docId == 'email' &&
+            hasStudentPinSession(zprn) &&
+            isValidStudentEmail(incoming(), zprn) &&
+            incoming().verifiedAt == request.time)
+        );
+        allow update: if isValidZprn(zprn) && isVerifiedUser() && (
+          (docId == 'secret' &&
+            isValidStudentSecret(incoming(), zprn) &&
+            incoming().zprn == existing().zprn &&
+            incoming().recoveryHash == existing().recoveryHash &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'ownerUid', 'pinHash', 'recoveryProof', 'updatedAt'
+            ]) && (
+              incoming().recoveryProof == existing().recoveryHash ||
+              (hasStudentPinSession(zprn) &&
+                existing().ownerUid == request.auth.uid &&
+                incoming().recoveryProof == existing().recoveryProof)
+            )) ||
+          (docId == 'email' &&
+            hasStudentPinSession(zprn) &&
+            isValidStudentEmail(incoming(), zprn) &&
+            incoming().zprn == existing().zprn &&
+            incoming().verifiedAt == existing().verifiedAt &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'ownerUid', 'email', 'emailVerified', 'updatedAt'
+            ]))
+        );
+        allow delete: if isValidZprn(zprn) &&
+          (docId == 'secret' || docId == 'email') && (
+            isAdmin() ||
+            (isVerifiedUser() &&
+              hasStudentPinSession(zprn) &&
+              get(/databases/$(database)/documents/studentAccounts/$(zprn)).data.ownerUid == request.auth.uid)
+          );
+      }
+
+      match /sessions/{sessionUid} {
+        allow get: if isValidZprn(zprn) && isValidId(sessionUid) && (isOwner(sessionUid) || isAdmin());
+        allow list: if isAdmin();
+        allow create, update: if isValidZprn(zprn) && isValidId(sessionUid) && isOwner(sessionUid) &&
+          isValidStudentSession(incoming(), zprn, sessionUid) &&
+          incoming().pinProof == get(/databases/$(database)/documents/studentAccounts/$(zprn)/private/secret).data.pinHash;
+        allow delete: if isValidZprn(zprn) && isValidId(sessionUid) && (isOwner(sessionUid) || isAdmin());
+      }
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) && (
+          !exists(/databases/$(database)/documents/studentAccounts/$(incoming().zprn)) ||
+          hasStudentPinSession(incoming().zprn)
+        );
+      allow update: if isValidId(userId) && isOwner(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().zprn == existing().zprn &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'fullName', 'firstName', 'middleName', 'surname', 'email', 'department', 'year', 'updatedAt'
+        ]) && (
+          !exists(/databases/$(database)/documents/studentAccounts/$(incoming().zprn)) ||
+          hasStudentPinSession(incoming().zprn)
+        );
+      allow delete: if isValidId(userId) && (isOwner(userId) || isAdmin());
+
+      match /savedTexts/{itemId} {
+        allow get, list: if isValidId(userId) && (isOwner(userId) || isAdmin());
+        allow create: if isValidId(userId) && isValidClipId(itemId) && isOwner(userId) &&
+          isValidUserSavedText(incoming(), userId, itemId);
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidClipId(itemId) && (isOwner(userId) || isAdmin());
+      }
+    }
+
+    match /rooms/{roomCode} {
+      allow get: if isValidRoomCode(roomCode) && (isVerifiedUser() || isAdmin());
+      allow list: if isAdmin() || (isVerifiedUser() && existing().status == 'active');
+      allow create: if isValidRoomCode(roomCode) && isVerifiedUser() &&
+        isValidRoom(incoming(), roomCode) &&
+        incoming().creatorUid == request.auth.uid &&
+        incoming().maxTextBytes == 20480 &&
+        incoming().status == 'active' &&
+        incoming().createdAt == request.time &&
+        incoming().lastActivityAt == request.time &&
+        incoming().expiresAt > request.time;
+
+      allow update: if isValidRoomCode(roomCode) && isVerifiedUser() &&
+        isValidRoom(incoming(), roomCode) && (
+          isAdmin() || (
+            existing().status != 'expired' &&
+            incoming().code == existing().code &&
+            incoming().creatorZprn == existing().creatorZprn &&
+            incoming().creatorName == existing().creatorName &&
+            incoming().maxTextBytes == existing().maxTextBytes &&
+            incoming().createdAt == existing().createdAt &&
+            incoming().lastActivityAt == request.time && (
+              (incoming().creatorUid == existing().creatorUid && (
+                (existing().creatorUid == request.auth.uid &&
+                  incoming().diff(existing()).affectedKeys().hasOnly([
+                    'status', 'hasPassword', 'isLocked', 'allowParticipantPosts', 'inactivityTtlMs', 'lastActivityAt', 'expiresAt'
+                  ])) ||
+                (isRoomMember(roomCode) && !isRoomBanned(roomCode) &&
+                  incoming().inactivityTtlMs == existing().inactivityTtlMs &&
+                  request.time < existing().expiresAt &&
+                  incoming().status == 'active' &&
+                  incoming().expiresAt > request.time &&
+                  incoming().diff(existing()).affectedKeys().hasOnly(['lastActivityAt', 'expiresAt']))
+              )) ||
+              (incoming().creatorUid == request.auth.uid &&
+                request.time < existing().expiresAt &&
+                incoming().status == 'active' &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['creatorUid', 'lastActivityAt']) &&
+                (
+                  hasStudentPinSession(existing().creatorZprn) ||
+                  exists(/databases/$(database)/documents/rooms/$(roomCode)/claims/$(request.auth.uid))
+                ))
+            )
+          )
+        );
+
+      allow delete: if isValidRoomCode(roomCode) && (isRoomCreator(roomCode) || isAdmin());
+
+      match /board/{docId} {
+        allow get: if isValidRoomCode(roomCode) && docId == 'main' && (
+          isAdmin() ||
+          (isRoomMember(roomCode) && !isRoomBanned(roomCode) && isRoomActive(roomCode))
+        );
+        allow list: if false;
+        allow create: if isValidRoomCode(roomCode) && docId == 'main' &&
+          (isRoomMember(roomCode) || isRoomCreator(roomCode)) &&
+          !isRoomBanned(roomCode) && isRoomActive(roomCode) &&
+          isValidRoomBoard(incoming(), roomCode) &&
+          (roomData(roomCode).allowParticipantPosts == true || roomData(roomCode).creatorUid == request.auth.uid);
+        allow update: if isValidRoomCode(roomCode) && docId == 'main' &&
+          isRoomMember(roomCode) && !isRoomBanned(roomCode) && isRoomActive(roomCode) &&
+          isValidRoomBoard(incoming(), roomCode) &&
+          incoming().roomCode == existing().roomCode &&
+          (roomData(roomCode).allowParticipantPosts == true || roomData(roomCode).creatorUid == request.auth.uid);
+        allow delete: if isValidRoomCode(roomCode) && docId == 'main' && (isRoomCreator(roomCode) || isAdmin());
+      }
+
+      match /private/{docId} {
+        allow get: if isValidRoomCode(roomCode) && docId == 'security' && isRoomCreator(roomCode);
+        allow list: if false;
+        allow create: if isValidRoomCode(roomCode) && docId == 'security' && isRoomCreator(roomCode) &&
+          isValidRoomSecurity(incoming(), roomCode);
+        allow update: if isValidRoomCode(roomCode) && docId == 'security' && isRoomCreator(roomCode) &&
+          isValidRoomSecurity(incoming(), roomCode) &&
+          incoming().roomCode == existing().roomCode &&
+          (incoming().creatorUid == existing().creatorUid || incoming().creatorUid == request.auth.uid) &&
+          (!('creatorKeyHash' in existing()) ||
+            ('creatorKeyHash' in incoming() && incoming().creatorKeyHash == existing().creatorKeyHash));
+        allow delete: if isValidRoomCode(roomCode) && docId == 'security' && (isRoomCreator(roomCode) || isAdmin());
+      }
+
+      match /claims/{claimUid} {
+        allow get, list: if false;
+        allow create, update: if isValidRoomCode(roomCode) &&
+          isValidId(claimUid) &&
+          isOwner(claimUid) &&
+          isRoomActive(roomCode) &&
+          !isRoomBanned(roomCode) &&
+          isValidRoomCreatorClaim(incoming(), roomCode, claimUid) &&
+          (
+            hasStudentPinSession(roomData(roomCode).creatorZprn) ||
+            (
+              isValidHex64(incoming().proof) &&
+              'creatorKeyHash' in get(/databases/$(database)/documents/rooms/$(roomCode)/private/security).data &&
+              isValidHex64(get(/databases/$(database)/documents/rooms/$(roomCode)/private/security).data.creatorKeyHash) &&
+              incoming().proof == get(/databases/$(database)/documents/rooms/$(roomCode)/private/security).data.creatorKeyHash
+            )
+          );
+        allow delete: if isValidRoomCode(roomCode) && isValidId(claimUid) && (isOwner(claimUid) || isAdmin());
+      }
+
+      match /participants/{participantUid} {
+        allow get, list: if isValidRoomCode(roomCode) && (
+          isAdmin() || (isRoomMember(roomCode) && !isRoomBanned(roomCode))
+        );
+
+        allow create: if isValidRoomCode(roomCode) && isValidId(participantUid) &&
+          isOwner(participantUid) &&
+          isValidParticipant(incoming(), roomCode, participantUid) &&
+          isRoomActive(roomCode) &&
+          !isRoomBanned(roomCode) &&
+          incoming().joinedAt == request.time &&
+          incoming().lastSeenAt == request.time &&
+          incoming().isCreator == (roomData(roomCode).creatorUid == participantUid) &&
+          (!roomData(roomCode).isLocked || roomData(roomCode).creatorUid == participantUid) &&
+          (!roomData(roomCode).hasPassword ||
+            roomData(roomCode).creatorUid == participantUid ||
+            incoming().passcodeProof == get(/databases/$(database)/documents/rooms/$(roomCode)/private/security).data.passwordHash);
+
+        allow update: if isValidRoomCode(roomCode) && isValidId(participantUid) &&
+          isOwner(participantUid) &&
+          isRoomMember(roomCode) &&
+          !isRoomBanned(roomCode) &&
+          isRoomActive(roomCode) &&
+          isValidParticipant(incoming(), roomCode, participantUid) &&
+          incoming().uid == existing().uid &&
+          incoming().roomCode == existing().roomCode &&
+          incoming().zprn == existing().zprn &&
+          incoming().fullName == existing().fullName &&
+          incoming().department == existing().department &&
+          incoming().year == existing().year &&
+          (incoming().isCreator == existing().isCreator ||
+            (incoming().isCreator == true && roomData(roomCode).creatorUid == participantUid)) &&
+          incoming().passcodeProof == existing().passcodeProof &&
+          incoming().joinedAt == existing().joinedAt &&
+          incoming().lastSeenAt == request.time &&
+          ((incoming().isCreator == existing().isCreator &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['online', 'lastSeenAt'])) ||
+            (incoming().isCreator == true &&
+              roomData(roomCode).creatorUid == participantUid &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['isCreator', 'online', 'lastSeenAt'])));
+
+        allow delete: if isValidRoomCode(roomCode) && isValidId(participantUid) &&
+          (isOwner(participantUid) || isRoomCreator(roomCode) || isAdmin());
+      }
+
+      match /banned/{bannedUid} {
+        allow get: if isValidRoomCode(roomCode) && isValidId(bannedUid) &&
+          (isRoomCreator(roomCode) || isOwner(bannedUid) || isAdmin());
+        allow list: if isValidRoomCode(roomCode) && (isRoomCreator(roomCode) || isAdmin());
+        allow create: if isValidRoomCode(roomCode) && isValidId(bannedUid) &&
+          isRoomCreator(roomCode) && bannedUid != request.auth.uid &&
+          isValidBanned(incoming(), roomCode, bannedUid);
+        allow update: if false;
+        allow delete: if isValidRoomCode(roomCode) && isValidId(bannedUid) && (isRoomCreator(roomCode) || isAdmin());
+      }
+
+      match /clips/{clipId} {
+        allow get, list: if isValidRoomCode(roomCode) && (
+          isAdmin() || (isRoomMember(roomCode) && !isRoomBanned(roomCode) && isRoomActive(roomCode))
+        );
+
+        allow create: if isValidRoomCode(roomCode) && isValidClipId(clipId) &&
+          isRoomMember(roomCode) && !isRoomBanned(roomCode) && isRoomActive(roomCode) &&
+          isValidClip(incoming(), roomCode, clipId) &&
+          incoming().authorUid == request.auth.uid &&
+          incoming().pinned == false &&
+          incoming().createdAt == request.time &&
+          (roomData(roomCode).allowParticipantPosts == true || roomData(roomCode).creatorUid == request.auth.uid);
+
+        allow update: if isValidRoomCode(roomCode) && isValidClipId(clipId) &&
+          isRoomCreator(roomCode) && isRoomActive(roomCode) &&
+          isValidClip(incoming(), roomCode, clipId) &&
+          incoming().id == existing().id &&
+          incoming().roomCode == existing().roomCode &&
+          incoming().authorUid == existing().authorUid &&
+          incoming().authorZprn == existing().authorZprn &&
+          incoming().authorName == existing().authorName &&
+          incoming().authorDepartment == existing().authorDepartment &&
+          incoming().title == existing().title &&
+          incoming().content == existing().content &&
+          incoming().language == existing().language &&
+          incoming().sizeBytes == existing().sizeBytes &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['pinned']);
+
+        allow delete: if isValidRoomCode(roomCode) && isValidClipId(clipId) &&
+          (isRoomCreator(roomCode) || isAdmin() || (isRoomMember(roomCode) && existing().authorUid == request.auth.uid));
+      }
+
+      match /activities/{activityId} {
+        allow get, list: if isValidRoomCode(roomCode) && (
+          isAdmin() || (isRoomMember(roomCode) && !isRoomBanned(roomCode) && isRoomActive(roomCode))
+        );
+
+        allow create: if isValidRoomCode(roomCode) && isValidClipId(activityId) &&
+          (isRoomMember(roomCode) || isRoomCreator(roomCode)) &&
+          !isRoomBanned(roomCode) && isRoomActive(roomCode) &&
+          isValidRoomActivity(incoming(), roomCode, activityId);
+
+        allow update, delete: if false;
+      }
+    }
+  }
+}

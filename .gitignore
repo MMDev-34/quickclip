@@ -1,0 +1,27 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+
+# Environment secrets
+.env
+.env.*
+!.env.example
+
+# Sensitive student data & spreadsheets
+students_final_list.xlsx
+server/students.json
+*.xlsx
+*.xls
+*.csv
+
+# Keys, certificates & draft rules
+*.pem
+*.key
+*service-account*.json
+*serviceAccount*.json
+DRAFT_firestore.rules
+server/admin-data.json
+server/admin-config.json

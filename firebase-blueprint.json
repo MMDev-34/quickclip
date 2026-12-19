@@ -1,0 +1,1117 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private student identity record linking a Firebase Auth UID to a verified college ZPRN.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "zprn": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 20,
+          "pattern": "^[A-Z0-9]{6,20}$"
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "firstName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "middleName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40
+        },
+        "surname": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40
+        },
+        "department": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "year": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120,
+          "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "zprn", "fullName", "department", "year", "updatedAt"]
+    },
+    "ClipboardRoom": {
+      "title": "ClipboardRoom",
+      "description": "Ephemeral real-time clipboard room metadata and creator security flags.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 6,
+          "pattern": "^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{6}$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "creatorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "creatorZprn": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 20,
+          "pattern": "^[A-Z0-9]{6,20}$"
+        },
+        "creatorName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "expired"]
+        },
+        "hasPassword": {
+          "type": "boolean"
+        },
+        "isLocked": {
+          "type": "boolean"
+        },
+        "allowParticipantPosts": {
+          "type": "boolean"
+        },
+        "maxTextBytes": {
+          "type": "integer"
+        },
+        "inactivityTtlMs": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "lastActivityAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "code",
+        "name",
+        "creatorUid",
+        "creatorZprn",
+        "creatorName",
+        "status",
+        "hasPassword",
+        "isLocked",
+        "allowParticipantPosts",
+        "maxTextBytes",
+        "inactivityTtlMs",
+        "createdAt",
+        "lastActivityAt",
+        "expiresAt"
+      ]
+    },
+    "RoomSecurity": {
+      "title": "RoomSecurity",
+      "description": "Creator-only room password verifier hash stored privately under the room.",
+      "type": "object",
+      "properties": {
+        "roomCode": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 6,
+          "pattern": "^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{6}$"
+        },
+        "creatorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "passwordHash": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "creatorKeyHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["roomCode", "creatorUid", "passwordHash", "updatedAt"]
+    },
+    "RoomParticipant": {
+      "title": "RoomParticipant",
+      "description": "Verified student participant admitted to a clipboard room.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "roomCode": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 6,
+          "pattern": "^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{6}$"
+        },
+        "zprn": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 20,
+          "pattern": "^[A-Z0-9]{6,20}$"
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "department": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "year": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40
+        },
+        "isCreator": {
+          "type": "boolean"
+        },
+        "passcodeProof": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "online": {
+          "type": "boolean"
+        },
+        "joinedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "lastSeenAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "roomCode",
+        "zprn",
+        "fullName",
+        "department",
+        "year",
+        "isCreator",
+        "passcodeProof",
+        "online",
+        "joinedAt",
+        "lastSeenAt"
+      ]
+    },
+    "BannedParticipant": {
+      "title": "BannedParticipant",
+      "description": "Revoked participant record preventing kicked students from rejoining a room.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "roomCode": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 6,
+          "pattern": "^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{6}$"
+        },
+        "bannedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "roomCode", "bannedByUid", "createdAt"]
+    },
+    "RoomClip": {
+      "title": "RoomClip",
+      "description": "Shared text, code, or link clip inside a QuickClip room.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "roomCode": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 6,
+          "pattern": "^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{6}$"
+        },
+        "authorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorZprn": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 20,
+          "pattern": "^[A-Z0-9]{6,20}$"
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "authorDepartment": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "title": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16384
+        },
+        "language": {
+          "type": "string",
+          "enum": ["plain", "code", "link"]
+        },
+        "sizeBytes": {
+          "type": "integer"
+        },
+        "pinned": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "roomCode",
+        "authorUid",
+        "authorZprn",
+        "authorName",
+        "authorDepartment",
+        "title",
+        "content",
+        "language",
+        "sizeBytes",
+        "pinned",
+        "createdAt"
+      ]
+    },
+    "RoomBoard": {
+      "title": "RoomBoard",
+      "description": "Shared real-time text board state inside an active QuickClip room.",
+      "type": "object",
+      "properties": {
+        "roomCode": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 6,
+          "pattern": "^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{6}$"
+        },
+        "content": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 16384
+        },
+        "sizeBytes": {
+          "type": "integer"
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "updatedByZprn": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 20,
+          "pattern": "^[A-Z0-9]{6,20}$"
+        },
+        "updatedByName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "roomCode",
+        "content",
+        "sizeBytes",
+        "updatedByUid",
+        "updatedByZprn",
+        "updatedByName",
+        "updatedAt"
+      ]
+    },
+    "UserSavedText": {
+      "title": "UserSavedText",
+      "description": "Personal saved text snapshot owned by a verified student.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "roomCode": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 6
+        },
+        "roomName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 60
+        },
+        "content": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 16384
+        },
+        "sizeBytes": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "uid",
+        "roomCode",
+        "roomName",
+        "content",
+        "sizeBytes",
+        "createdAt"
+      ]
+    },
+    "StudentAccount": {
+      "title": "StudentAccount",
+      "description": "Registered ZPRN identity metadata and public PBKDF2 salts (no PIN or recovery hashes).",
+      "type": "object",
+      "properties": {
+        "zprn": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 20,
+          "pattern": "^[A-Z0-9]{6,20}$"
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "department": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "year": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40
+        },
+        "pinSalt": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 32,
+          "pattern": "^[a-f0-9]{32}$"
+        },
+        "recoverySalt": {
+          "type": "string",
+          "minLength": 32,
+          "maxLength": 32,
+          "pattern": "^[a-f0-9]{32}$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "emailLinked": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "zprn",
+        "fullName",
+        "department",
+        "year",
+        "pinSalt",
+        "recoverySalt",
+        "ownerUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "StudentAccountEmail": {
+      "title": "StudentAccountEmail",
+      "description": "Verified student email address isolated behind PIN session authentication.",
+      "type": "object",
+      "properties": {
+        "zprn": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 20,
+          "pattern": "^[A-Z0-9]{6,20}$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120,
+          "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$"
+        },
+        "emailVerified": {
+          "type": "boolean"
+        },
+        "verifiedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "zprn",
+        "ownerUid",
+        "email",
+        "emailVerified",
+        "verifiedAt",
+        "updatedAt"
+      ]
+    },
+    "StudentAccountSecret": {
+      "title": "StudentAccountSecret",
+      "description": "Write-only secret PIN and recovery PBKDF2 verifiers stored privately under each student account.",
+      "type": "object",
+      "properties": {
+        "zprn": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 20,
+          "pattern": "^[A-Z0-9]{6,20}$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "pinHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "recoveryHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "recoveryProof": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "zprn",
+        "ownerUid",
+        "pinHash",
+        "recoveryHash",
+        "recoveryProof",
+        "updatedAt"
+      ]
+    },
+    "StudentSession": {
+      "title": "StudentSession",
+      "description": "Verified 6-digit PIN session proof binding a Firebase Auth UID to a ZPRN.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "zprn": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 20,
+          "pattern": "^[A-Z0-9]{6,20}$"
+        },
+        "pinProof": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "zprn", "pinProof", "createdAt"]
+    },
+    "RoomActivity": {
+      "title": "RoomActivity",
+      "description": "Real-time activity log entry for room connections, departures, board edits, and host actions.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "roomCode": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 6,
+          "pattern": "^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{6}$"
+        },
+        "actorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "actorZprn": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 20,
+          "pattern": "^[A-Z0-9]{6,20}$"
+        },
+        "actorName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "action": {
+          "type": "string",
+          "enum": [
+            "created",
+            "connected",
+            "left",
+            "board_saved",
+            "board_cleared",
+            "settings_updated",
+            "timer_extended",
+            "kicked",
+            "expired"
+          ]
+        },
+        "detail": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "roomCode",
+        "actorUid",
+        "actorZprn",
+        "actorName",
+        "action",
+        "detail",
+        "createdAt"
+      ]
+    },
+    "RoomCreatorClaim": {
+      "title": "RoomCreatorClaim",
+      "description": "Write-only proof record allowing a verified room creator to reclaim ownership after signing back in with a new Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "roomCode": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 6,
+          "pattern": "^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{6}$"
+        },
+        "proof": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "roomCode", "proof", "createdAt"]
+    },
+    "FeedbackSubmission": {
+      "title": "FeedbackSubmission",
+      "description": "User-submitted feedback entry reviewed in the QuickClip admin panel.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "zprn": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 20
+        },
+        "senderName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "senderEmail": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "category": {
+          "type": "string",
+          "enum": ["general", "bug", "feature", "ux"]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 2000
+        },
+        "rating": {
+          "type": "integer"
+        },
+        "status": {
+          "type": "string",
+          "enum": ["new", "reviewed", "resolved"]
+        },
+        "adminNote": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 500
+        },
+        "page": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "uid", "senderName", "category", "message", "rating", "status", "page", "createdAt"]
+    },
+    "BannedStudent": {
+      "title": "BannedStudent",
+      "description": "Suspended ZPRN account blocked from signing in or joining QuickClip rooms.",
+      "type": "object",
+      "properties": {
+        "zprn": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 20,
+          "pattern": "^[A-Z0-9]{6,20}$"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "bannedByEmail": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120,
+          "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["zprn", "reason", "bannedByEmail", "createdAt"]
+    },
+    "SiteVisit": {
+      "title": "SiteVisit",
+      "description": "Session visit event recorded for admin analytics.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "zprn": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 20
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "device": {
+          "type": "string",
+          "enum": ["desktop", "mobile"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "uid", "path", "device", "createdAt"]
+    },
+    "AccountEvent": {
+      "title": "AccountEvent",
+      "description": "Audit log of account additions, deletions, bans, and sign-ins.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "actorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "zprn": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 20
+        },
+        "studentName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "eventType": {
+          "type": "string",
+          "enum": [
+            "student_login",
+            "account_added",
+            "account_updated",
+            "account_deleted",
+            "account_banned",
+            "account_unbanned",
+            "account_self_deleted"
+          ]
+        },
+        "detail": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "actorUid", "eventType", "detail", "createdAt"]
+    },
+    "ProfileChangeRequest": {
+      "title": "ProfileChangeRequest",
+      "description": "Student request to update their locked name, branch/department, or academic year.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "zprn": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 20,
+          "pattern": "^[A-Z0-9]{6,20}$"
+        },
+        "currentName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "currentDepartment": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "currentYear": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40
+        },
+        "requestedFirstName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "requestedMiddleName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40
+        },
+        "requestedSurname": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "requestedDepartment": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "requestedYear": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 400
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected"]
+        },
+        "adminNote": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 400
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "uid",
+        "zprn",
+        "currentName",
+        "currentDepartment",
+        "currentYear",
+        "requestedFirstName",
+        "requestedSurname",
+        "requestedDepartment",
+        "requestedYear",
+        "status",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private student identity profiles keyed by Firebase Auth UID."
+    },
+    "/users/{userId}/savedTexts/{itemId}": {
+      "schema": { "$ref": "#/entities/UserSavedText" },
+      "description": "Private saved text entries stored by each student."
+    },
+    "/studentAccounts/{zprn}": {
+      "schema": { "$ref": "#/entities/StudentAccount" },
+      "description": "Registered student ZPRN accounts storing public salts for PIN login."
+    },
+    "/studentAccounts/{zprn}/private/secret": {
+      "schema": { "$ref": "#/entities/StudentAccountSecret" },
+      "description": "Unreadable PBKDF2 PIN and recovery verifier hashes."
+    },
+    "/studentAccounts/{zprn}/private/email": {
+      "schema": { "$ref": "#/entities/StudentAccountEmail" },
+      "description": "Verified student email address accessible only to a PIN-verified session."
+    },
+    "/studentAccounts/{zprn}/sessions/{sessionUid}": {
+      "schema": { "$ref": "#/entities/StudentSession" },
+      "description": "PIN-verified session proofs keyed by Firebase Auth UID."
+    },
+    "/rooms/{roomCode}": {
+      "schema": { "$ref": "#/entities/ClipboardRoom" },
+      "description": "Temporary clipboard rooms keyed by 6-character cryptographic room codes."
+    },
+    "/rooms/{roomCode}/board/{docId}": {
+      "schema": { "$ref": "#/entities/RoomBoard" },
+      "description": "Shared real-time text board document inside an active room."
+    },
+    "/rooms/{roomCode}/private/{docId}": {
+      "schema": { "$ref": "#/entities/RoomSecurity" },
+      "description": "Creator-only security config holding the SHA-256 room password verifier."
+    },
+    "/rooms/{roomCode}/participants/{participantUid}": {
+      "schema": { "$ref": "#/entities/RoomParticipant" },
+      "description": "Students currently admitted to the room."
+    },
+    "/rooms/{roomCode}/banned/{bannedUid}": {
+      "schema": { "$ref": "#/entities/BannedParticipant" },
+      "description": "Students removed from the room by the room creator."
+    },
+    "/rooms/{roomCode}/clips/{clipId}": {
+      "schema": { "$ref": "#/entities/RoomClip" },
+      "description": "Shared clipboard entries inside an active room."
+    },
+    "/rooms/{roomCode}/activities/{activityId}": {
+      "schema": { "$ref": "#/entities/RoomActivity" },
+      "description": "Immutable activity log tracking connects, departures, board edits, and host actions."
+    },
+    "/rooms/{roomCode}/claims/{claimUid}": {
+      "schema": { "$ref": "#/entities/RoomCreatorClaim" },
+      "description": "Write-only creator ownership reclaim proofs keyed by Firebase Auth UID."
+    },
+    "/feedback/{feedbackId}": {
+      "schema": { "$ref": "#/entities/FeedbackSubmission" },
+      "description": "User feedback submissions viewable and manageable by administrators."
+    },
+    "/bannedStudents/{zprn}": {
+      "schema": { "$ref": "#/entities/BannedStudent" },
+      "description": "ZPRN suspension records enforced during login and room access."
+    },
+    "/siteVisits/{visitId}": {
+      "schema": { "$ref": "#/entities/SiteVisit" },
+      "description": "Website visit telemetry records readable only by administrators."
+    },
+    "/accountEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/AccountEvent" },
+      "description": "Account lifecycle audit events readable only by administrators."
+    },
+    "/profileChangeRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/ProfileChangeRequest" },
+      "description": "Student requests to update locked name, branch, or year records."
+    }
+  }
+}

@@ -1,0 +1,319 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+    --font-sans: "DM Sans", system-ui, -apple-system, sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+
+    /* Graphite light ramp + clear cobalt accent (unslop tokens) */
+    --qc-bg: #fafafa;
+    --qc-surface: #ffffff;
+    --qc-raised: #f4f4f5;
+    --qc-border: rgba(23, 23, 23, 0.09);
+    --qc-border-strong: rgba(23, 23, 23, 0.16);
+    --qc-fg: #171717;
+    --qc-fg-secondary: #525252;
+    --qc-fg-muted: #6b6b70;
+    --qc-accent: #1d4ed8;
+    --qc-accent-hover: #1e40af;
+    --qc-accent-fg: #ffffff;
+    --qc-accent-subtle: rgba(29, 78, 216, 0.08);
+    --qc-positive: #15803d;
+    --qc-warning: #b45309;
+    --qc-danger: #b91c1c;
+    --qc-shadow-card: 0 1px 2px rgba(0, 0, 0, 0.04);
+    --qc-scroll-thumb: #9ca3af;
+    --qc-scroll-thumb-hover: #6b7280;
+    --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+
+    /* Hairline isometric figure tokens (synced to QuickClip canvas + Cobalt accent) */
+    --hairline-plate: #fafafa;
+    --hairline-hi: #1d4ed8;
+    --hairline-edge: rgba(23, 23, 23, 0.72);
+    --hairline-mid: rgba(23, 23, 23, 0.28);
+    --hairline-lo: rgba(23, 23, 23, 0.13);
+    --hairline-stroke: 0.95;
+  }
+
+  .dark {
+    /* Graphite dark ramp + clear cobalt accent (unslop tokens) */
+    --qc-bg: #141415;
+    --qc-surface: #19191b;
+    --qc-raised: #232325;
+    --qc-border: rgba(237, 237, 237, 0.09);
+    --qc-border-strong: rgba(237, 237, 237, 0.16);
+    --qc-fg: #ededed;
+    --qc-fg-secondary: #a1a1a6;
+    --qc-fg-muted: #85858b;
+    --qc-accent: #3b82f6;
+    --qc-accent-hover: #2563eb;
+    --qc-accent-fg: #ffffff;
+    --qc-accent-subtle: rgba(59, 130, 246, 0.14);
+    --qc-positive: #4cc38a;
+    --qc-warning: #f5a623;
+    --qc-danger: #e5484d;
+    --qc-shadow-card: none;
+    --qc-scroll-thumb: #334155;
+    --qc-scroll-thumb-hover: #475569;
+
+    /* Hairline isometric figure tokens (dark canvas + bright cobalt active stroke) */
+    --hairline-plate: #141415;
+    --hairline-hi: #60a5fa;
+    --hairline-edge: rgba(237, 237, 237, 0.74);
+    --hairline-mid: rgba(237, 237, 237, 0.27);
+    --hairline-lo: rgba(237, 237, 237, 0.13);
+    --hairline-stroke: 0.95;
+  }
+
+  html {
+    background-color: var(--qc-bg);
+    color: var(--qc-fg);
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: var(--qc-bg);
+    color: var(--qc-fg);
+  }
+
+  h1,
+  h2,
+  h3,
+  .font-display {
+    font-family: var(--font-display);
+  }
+
+  code,
+  pre,
+  .font-mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.qc-card {
+  background-color: var(--qc-surface);
+  border: 1px solid var(--qc-border);
+  box-shadow: var(--qc-shadow-card);
+}
+
+.dark .qc-btn-accent {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+
+/* Custom QuickClip Hairline SVG styling (matches @lucasmarkes/hairline rules) */
+.qc-hl-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.qc-hl-svg path,
+.qc-hl-svg polygon,
+.qc-hl-svg polyline,
+.qc-hl-svg ellipse,
+.qc-hl-svg line,
+.qc-hl-svg circle {
+  fill: var(--hairline-plate);
+  stroke: var(--hairline-mid);
+  stroke-width: var(--hairline-stroke);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.qc-hl-svg .sil {
+  stroke: var(--hairline-edge);
+  transition: stroke 180ms var(--ease-out);
+}
+
+.qc-hl-svg .sil.hi,
+.qc-hl-svg .hi {
+  stroke: var(--hairline-hi);
+}
+
+.qc-hl-svg .cr {
+  fill: none;
+  stroke: var(--hairline-mid);
+  transition: stroke 180ms var(--ease-out);
+}
+
+.qc-hl-svg .cr.lo {
+  stroke: var(--hairline-lo);
+}
+
+.qc-hl-svg .cr.hi {
+  stroke: var(--hairline-hi);
+}
+
+.qc-hl-svg .nf {
+  fill: none;
+}
+
+.qc-hl-svg .dash {
+  fill: none;
+  stroke: var(--hairline-lo);
+  stroke-dasharray: 2.5 3.5;
+  transition: stroke 180ms var(--ease-out);
+}
+
+.qc-hl-svg .dash.active {
+  stroke: var(--hairline-hi);
+  stroke-dasharray: none;
+}
+
+.qc-hl-svg .dot {
+  fill: var(--hairline-hi);
+  stroke: none;
+}
+
+.qc-hl-svg .dot.m {
+  fill: var(--hairline-mid);
+}
+
+.qc-hl-svg .dot.off {
+  fill: var(--hairline-lo);
+}
+
+.qc-hl-svg:focus-visible {
+  outline: 1.5px solid var(--hairline-hi);
+  outline-offset: 4px;
+  border-radius: 8px;
+}
+
+@keyframes qc-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.qc-enter {
+  animation: qc-enter 380ms var(--ease-out) both;
+}
+
+.qc-enter-delay-1 {
+  animation-delay: 50ms;
+}
+
+.qc-enter-delay-2 {
+  animation-delay: 100ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .qc-enter,
+  .qc-enter-delay-1,
+  .qc-enter-delay-2 {
+    animation: none;
+  }
+  .qc-hl-svg .sil,
+  .qc-hl-svg .cr,
+  .qc-hl-svg .dash {
+    transition: none;
+  }
+}
+
+/* Radial Light/Dark Theme Transition (View Transitions API) */
+html.qc-theme-switching *,
+html.qc-theme-switching *::before,
+html.qc-theme-switching *::after {
+  transition: none !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* Smooth fallback when View Transitions API is unavailable or skipped */
+html.qc-theme-soft,
+html.qc-theme-soft body,
+html.qc-theme-soft header,
+html.qc-theme-soft main,
+html.qc-theme-soft footer,
+html.qc-theme-soft section,
+html.qc-theme-soft article,
+html.qc-theme-soft nav,
+html.qc-theme-soft aside,
+html.qc-theme-soft button,
+html.qc-theme-soft a,
+html.qc-theme-soft input,
+html.qc-theme-soft textarea,
+html.qc-theme-soft select,
+html.qc-theme-soft .qc-card {
+  transition:
+    background-color 340ms cubic-bezier(0.4, 0, 0.2, 1),
+    color 340ms cubic-bezier(0.4, 0, 0.2, 1),
+    border-color 340ms cubic-bezier(0.4, 0, 0.2, 1),
+    fill 340ms cubic-bezier(0.4, 0, 0.2, 1),
+    stroke 340ms cubic-bezier(0.4, 0, 0.2, 1) !important;
+}
+
+::view-transition-group(root) {
+  animation-duration: 0s;
+}
+
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+  pointer-events: none;
+}
+
+::view-transition-old(root) {
+  z-index: 1;
+}
+
+::view-transition-new(root) {
+  z-index: 2;
+  contain: layout style paint;
+  backface-visibility: hidden;
+  will-change: clip-path;
+}
+
+/* Remove visible scrollbars website-wide while preserving scrollability */
+html,
+body,
+#root,
+* {
+  scrollbar-width: none !important;
+  -ms-overflow-style: none !important;
+}
+
+*::-webkit-scrollbar {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+  background: transparent !important;
+}
+
+*::-webkit-scrollbar-track,
+*::-webkit-scrollbar-thumb,
+*::-webkit-scrollbar-corner {
+  display: none !important;
+  background: transparent !important;
+}
+
+.qc-no-scrollbar {
+  scrollbar-width: none !important;
+  -ms-overflow-style: none !important;
+}
+
+.qc-no-scrollbar::-webkit-scrollbar {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+}
+
+
