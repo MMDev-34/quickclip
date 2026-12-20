@@ -22,10 +22,16 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid is string && request.auth.uid.size() > 0;
     }
 
+    function activeAdminEmail() {
+      return exists(/databases/$(database)/documents/adminConfig/security)
+        ? get(/databases/$(database)/documents/adminConfig/security).data.adminEmail
+        : 'peter34wilson@gmail.com';
+    }
+
     function isAdmin() {
       return isVerifiedUser() &&
         request.auth.token.email_verified == true &&
-        request.auth.token.email == 'peter34wilson@gmail.com';
+        request.auth.token.email == activeAdminEmail();
     }
 
     function isOwner(uid) {
@@ -416,6 +422,46 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'updatedAt']);
       allow delete: if isValidClipId(requestId) && isAdmin();
+    }
+
+    function isValidAdminSecurityConfig(data) {
+      return data.keys().hasAll(['adminEmail', 'updatedAt']) &&
+        data.keys().hasOnly(['adminEmail', 'updatedByEmail', 'updatedAt']) &&
+        isValidEmail(data.adminEmail) &&
+        (!('updatedByEmail' in data) || isValidEmail(data.updatedByEmail)) &&
+        data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidStudentRegistryEntry(data, zprn) {
+      return data.keys().hasAll([
+          'zprn', 'firstName', 'middleName', 'surname', 'fullName', 'department', 'year', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'zprn', 'firstName', 'middleName', 'surname', 'fullName', 'department', 'year', 'updatedByEmail', 'updatedAt'
+        ]) &&
+        isValidZprn(data.zprn) && data.zprn == zprn &&
+        data.firstName is string && data.firstName.size() >= 1 && data.firstName.size() <= 40 &&
+        data.middleName is string && data.middleName.size() <= 40 &&
+        data.surname is string && data.surname.size() <= 40 &&
+        data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 100 &&
+        data.department is string && data.department.size() >= 1 && data.department.size() <= 80 &&
+        data.year is string && data.year.size() >= 1 && data.year.size() <= 40 &&
+        (!('updatedByEmail' in data) || isValidEmail(data.updatedByEmail)) &&
+        data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    match /adminConfig/{docId} {
+      allow get: if isValidId(docId) && docId == 'security' && isAdmin();
+      allow list: if false;
+      allow create, update: if isValidId(docId) && docId == 'security' && isAdmin() && isValidAdminSecurityConfig(incoming());
+      allow delete: if false;
+    }
+
+    match /studentRegistry/{zprn} {
+      allow get: if isValidZprn(zprn) && isVerifiedUser();
+      allow list: if isAdmin();
+      allow create, update: if isValidZprn(zprn) && isAdmin() && isValidStudentRegistryEntry(incoming(), zprn);
+      allow delete: if isValidZprn(zprn) && isAdmin();
     }
 
     function isValidStudentAccount(data, zprn) {

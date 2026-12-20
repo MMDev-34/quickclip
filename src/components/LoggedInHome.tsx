@@ -214,7 +214,6 @@ export function LoggedInHome({
   }
 
   const firstName = getFirstName(student);
-  const metaParts = [student.zprn, student.department, student.year].filter(Boolean);
   const recentSnippets = useMemo(() => savedTexts.slice(0, 3), [savedTexts]);
 
   return (
@@ -228,18 +227,6 @@ export function LoggedInHome({
           <h1 className="font-display text-[clamp(1.65rem,2.7vw,2.2rem)] font-medium leading-[1.15] tracking-[-0.025em] text-[var(--qc-fg)] [text-wrap:balance]">
             Welcome, {firstName}
           </h1>
-          {metaParts.length > 0 && (
-            <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[var(--qc-fg-muted)]">
-              {metaParts.map((part, idx) => (
-                <span key={`${part}-${idx}`} className="inline-flex items-center gap-2">
-                  {idx > 0 && <span aria-hidden="true">·</span>}
-                  <span className={idx === 0 ? 'font-mono tabular-nums text-[var(--qc-fg-secondary)]' : ''}>
-                    {part}
-                  </span>
-                </span>
-              ))}
-            </div>
-          )}
           <p className="mt-2 text-sm leading-[1.55] text-[var(--qc-fg-secondary)]">
             Share smarter. Copy faster. Work anywhere.
           </p>

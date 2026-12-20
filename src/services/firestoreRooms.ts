@@ -695,6 +695,146 @@ export async function updateStudentSettingsFirestore(
   return updatedStudent;
 }
 
+export async function updateVerifiedEmailFirestore(
+  uid: string,
+  student: StudentRecord,
+  verifiedEmail: string
+): Promise<StudentRecord> {
+  const cleanEmail = verifiedEmail.trim().toLowerCase().slice(0, 120);
+  const updatedStudent: StudentRecord = { ...student, email: cleanEmail };
+  await saveUserProfile(uid, updatedStudent);
+
+  const zprn = updatedStudent.zprn;
+  const accSnap = await getDoc(doc(db, 'studentAccounts', zprn));
+  if (accSnap.exists()) {
+    const accData = accSnap.data();
+    const hasSession = await hasValidPinSession(uid, zprn);
+    if (hasSession && accData?.ownerUid === uid) {
+      try {
+        const emailRef = doc(db, 'studentAccounts', zprn, 'private', 'email');
+        const emailSnap = await getDoc(emailRef);
+        if (emailSnap.exists()) {
+          await updateDoc(emailRef, {
+            ownerUid: uid,
+            email: cleanEmail,
+            emailVerified: true,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await setDoc(emailRef, {
+            zprn,
+            ownerUid: uid,
+            email: cleanEmail,
+            emailVerified: true,
+            verifiedAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, `studentAccounts/${zprn}/private/email`);
+      }
+
+      try {
+        await updateDoc(doc(db, 'studentAccounts', zprn), {
+          fullName: updatedStudent.fullName.trim().slice(0, 80),
+          emailLinked: true,
+          ownerUid: uid,
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        // non-critical if metadata already matches
+      }
+    }
+  }
+
+  return updatedStudent;
+}
+
+export async function resetStudentPinViaEmailOtp(
+  uid: string,
+  student: StudentRecord,
+  newPin: string,
+  recovery: { recoverySalt: string; recoveryHash: string; recoveryProof?: string }
+): Promise<StudentRecord> {
+  if (!/^\d{6}$/.test(newPin)) {
+    throw new Error('New PIN must be exactly 6 numeric digits.');
+  }
+
+  const zprn = student.zprn;
+  const cleanEmail = student.email?.trim().toLowerCase().slice(0, 120);
+  const accSnap = await getDoc(doc(db, 'studentAccounts', zprn));
+
+  if (accSnap.exists()) {
+    if (!recovery.recoveryProof) {
+      throw new Error('Could not verify account recovery proof. Please request a new OTP.');
+    }
+    return resetStudentPinAndLogin(uid, student, newPin, recovery.recoveryProof);
+  }
+
+  const pinSalt = generateRandomSaltHex();
+  const pinHash = await hashUserPin(newPin, pinSalt);
+  const cleanFullName = student.fullName.trim().slice(0, 80);
+
+  try {
+    await setDoc(doc(db, 'studentAccounts', zprn), {
+      zprn,
+      fullName: cleanFullName,
+      department: student.department.trim().slice(0, 80) || 'Student',
+      year: student.year.trim().slice(0, 40) || 'Student',
+      pinSalt,
+      recoverySalt: recovery.recoverySalt,
+      ownerUid: uid,
+      emailLinked: Boolean(cleanEmail),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `studentAccounts/${zprn}`);
+  }
+
+  try {
+    await setDoc(doc(db, 'studentAccounts', zprn, 'private', 'secret'), {
+      zprn,
+      ownerUid: uid,
+      pinHash,
+      recoveryHash: recovery.recoveryHash,
+      recoveryProof: '',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `studentAccounts/${zprn}/private/secret`);
+  }
+
+  try {
+    await setDoc(doc(db, 'studentAccounts', zprn, 'sessions', uid), {
+      uid,
+      zprn,
+      pinProof: pinHash,
+      createdAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `studentAccounts/${zprn}/sessions/${uid}`);
+  }
+
+  if (cleanEmail) {
+    try {
+      await setDoc(doc(db, 'studentAccounts', zprn, 'private', 'email'), {
+        zprn,
+        ownerUid: uid,
+        email: cleanEmail,
+        emailVerified: true,
+        verifiedAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, `studentAccounts/${zprn}/private/email`);
+    }
+  }
+
+  await saveUserProfile(uid, student);
+  return student;
+}
+
 export function subscribeToLiveRooms(
   onRooms: (rooms: RoomPublicSummary[]) => void,
   onError?: (err: Error) => void

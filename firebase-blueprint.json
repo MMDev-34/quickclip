@@ -1034,6 +1034,84 @@
         "status",
         "createdAt"
       ]
+    },
+    "StudentRegistryEntry": {
+      "title": "StudentRegistryEntry",
+      "description": "Authoritative college student directory entry keyed by normalized uppercase ZPRN.",
+      "type": "object",
+      "properties": {
+        "zprn": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 20,
+          "pattern": "^[A-Z0-9]{6,20}$"
+        },
+        "firstName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "middleName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40
+        },
+        "surname": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 40
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "department": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "year": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "updatedByEmail": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120,
+          "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["zprn", "firstName", "middleName", "surname", "fullName", "department", "year", "updatedAt"]
+    },
+    "AdminSecurityConfig": {
+      "title": "AdminSecurityConfig",
+      "description": "Active Firestore admin Google email configuration updatable only by the current admin.",
+      "type": "object",
+      "properties": {
+        "adminEmail": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120,
+          "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$"
+        },
+        "updatedByEmail": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120,
+          "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["adminEmail", "updatedAt"]
     }
   },
   "firestore": {
@@ -1112,6 +1190,14 @@
     "/profileChangeRequests/{requestId}": {
       "schema": { "$ref": "#/entities/ProfileChangeRequest" },
       "description": "Student requests to update locked name, branch, or year records."
+    },
+    "/studentRegistry/{zprn}": {
+      "schema": { "$ref": "#/entities/StudentRegistryEntry" },
+      "description": "College student directory records uploaded and managed by administrators, readable by exact ZPRN."
+    },
+    "/adminConfig/{docId}": {
+      "schema": { "$ref": "#/entities/AdminSecurityConfig" },
+      "description": "Singleton admin configuration storing the active verified Google admin email."
     }
   }
 }

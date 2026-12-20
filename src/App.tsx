@@ -22,17 +22,22 @@ import {
   saveDirectSessionStudent,
 } from './authMode';
 import { auth, signOutSession } from './firebase';
-import { mirrorVisitToFirestore } from './services/firestoreAdmin';
+import {
+  checkFirestoreBanned,
+  lookupStudentInFirestoreRegistry,
+  mirrorVisitToFirestore,
+} from './services/firestoreAdmin';
 import {
   deleteStudentAccount,
   deleteStudentPinSession,
   hasValidPinSession,
   loadUserProfile,
   markParticipantOffline,
+  resetStudentPinViaEmailOtp,
   saveRoomBoardFirestore,
   saveUserProfile,
   subscribeToUserSavedTexts,
-  updateStudentSettingsFirestore,
+  updateVerifiedEmailFirestore,
 } from './services/firestoreRooms';
 import {
   runThemeTransition,
@@ -98,6 +103,7 @@ export default function App() {
   const [profileLoaded, setProfileLoaded] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [student, setStudent] = useState<StudentRecord | null>(null);
+  const [sessionToken, setSessionToken] = useState<string | null>(null);
   const [activeRoom, setActiveRoom] = useState<RoomState | null>(null);
   const [verifyOpen, setVerifyOpen] = useState(false);
   const [verifyIntent, setVerifyIntent] = useState<VerifyIntent>('verify');
@@ -145,6 +151,7 @@ export default function App() {
 
       if (!user) {
         setStudent(null);
+        setSessionToken(null);
         setActiveRoom(null);
         setProfileLoaded(true);
         return;
@@ -154,15 +161,41 @@ export default function App() {
         const cached = loadDirectSessionStudent(user.uid);
         setStudent(cached);
         setProfileLoaded(true);
-        if (cached && cached.middleName === undefined) {
+        if (cached) {
           directLoginWithZprn(cached.zprn)
             .then((res) => {
-              saveDirectSessionStudent(user.uid, res.student);
+              setSessionToken(res.token);
+              const merged: StudentRecord = {
+                ...res.student,
+                ...(cached.email ? { email: cached.email } : {}),
+              };
+              saveDirectSessionStudent(user.uid, merged);
               setStudent((current) =>
-                current && current.zprn === res.student.zprn ? res.student : current
+                current && current.zprn === merged.zprn ? merged : current
               );
             })
-            .catch(() => undefined);
+            .catch(async () => {
+              const fsEntry = await lookupStudentInFirestoreRegistry(cached.zprn).catch(() => null);
+              if (!fsEntry) return;
+              const merged: StudentRecord = {
+                zprn: fsEntry.zprn,
+                firstName: fsEntry.firstName,
+                middleName: fsEntry.middleName,
+                surname: fsEntry.surname,
+                fullName:
+                  fsEntry.fullName?.trim() ||
+                  [fsEntry.firstName, fsEntry.middleName, fsEntry.surname]
+                    .filter(Boolean)
+                    .join(' '),
+                department: fsEntry.department,
+                year: fsEntry.year,
+                ...(cached.email ? { email: cached.email } : {}),
+              };
+              saveDirectSessionStudent(user.uid, merged);
+              setStudent((current) =>
+                current && current.zprn === merged.zprn ? merged : current
+              );
+            });
         }
         return;
       }
@@ -253,13 +286,44 @@ export default function App() {
     checkZprnAccountStatus(student.zprn)
       .then(async (status) => {
         if (cancelled) return;
-        if (status.banned || !status.exists) {
+        const fsBanReason = await checkFirestoreBanned(student.zprn);
+        if (cancelled) return;
+
+        let authoritative: StudentRecord | null = status.student;
+        let existsInRegistry = status.exists;
+
+        if (!status.banned && !fsBanReason && !existsInRegistry) {
+          const fsEntry = await lookupStudentInFirestoreRegistry(student.zprn).catch(() => null);
+          if (cancelled) return;
+          if (fsEntry) {
+            existsInRegistry = true;
+            authoritative = {
+              zprn: fsEntry.zprn,
+              firstName: fsEntry.firstName,
+              middleName: fsEntry.middleName,
+              surname: fsEntry.surname,
+              fullName:
+                fsEntry.fullName?.trim() ||
+                [fsEntry.firstName, fsEntry.middleName, fsEntry.surname]
+                  .filter(Boolean)
+                  .join(' '),
+              department: fsEntry.department,
+              year: fsEntry.year,
+            };
+          }
+        }
+
+        const isBanned = status.banned || Boolean(fsBanReason);
+        const banReason = fsBanReason || status.banReason;
+
+        if (isBanned || !existsInRegistry) {
           const targetZprn = student.zprn;
           const userToClear = firebaseUser;
           setActiveRoom(null);
           setUploadTargetRoom(null);
           setUploadedBoardPayload(null);
           setStudent(null);
+          setSessionToken(null);
           if (userToClear) {
             clearDirectSessionStudent(userToClear.uid);
             if (!DIRECT_ZPRN_LOGIN_ENABLED) {
@@ -269,16 +333,15 @@ export default function App() {
           await signOutSession().catch(() => undefined);
           if (!cancelled) {
             setLobbyNotice(
-              status.banned
-                ? `Account ${targetZprn} is banned${status.banReason ? `: ${status.banReason}` : '.'}`
+              isBanned
+                ? `Account ${targetZprn} is banned${banReason ? `: ${banReason}` : '.'}`
                 : `Account ${targetZprn} is no longer in the student registry.`
             );
           }
           return;
         }
 
-        if (status.student) {
-          const authoritative = status.student;
+        if (authoritative) {
           const changed =
             authoritative.fullName !== student.fullName ||
             (authoritative.firstName ?? '') !== (student.firstName ?? '') ||
@@ -380,8 +443,11 @@ export default function App() {
     setVerifyOpen(true);
   }
 
-  function handleVerified(verifiedStudent: StudentRecord) {
+  function handleVerified(verifiedStudent: StudentRecord, token?: string) {
     setStudent(verifiedStudent);
+    if (token) {
+      setSessionToken(token);
+    }
     setVerifyOpen(false);
     setLobbyNotice(null);
     if (autoInviteActiveRef.current && pendingInviteCode) {
@@ -481,6 +547,7 @@ export default function App() {
     setVerifyOpen(false);
     setLobbyNotice(null);
     setStudent(null);
+    setSessionToken(null);
     if (roomToLeave && userToLeave) {
       await markParticipantOffline(
         roomToLeave.code,
@@ -497,16 +564,46 @@ export default function App() {
     await signOutSession().catch(() => undefined);
   }
 
-  async function handleSaveSettings(updatedStudent: StudentRecord, newPin?: string) {
+  async function ensureSessionTokenForSettings(): Promise<string> {
+    if (sessionToken) {
+      return sessionToken;
+    }
+    if (student && DIRECT_ZPRN_LOGIN_ENABLED) {
+      try {
+        const res = await directLoginWithZprn(student.zprn);
+        setSessionToken(res.token);
+        return res.token;
+      } catch (err) {
+        const status = (err as { status?: number })?.status;
+        if (status === 503) {
+          throw new Error(
+            'Email OTP verification requires the server student directory to be configured. Please contact the admin.'
+          );
+        }
+        throw err;
+      }
+    }
+    throw new Error('Your verification session expired. Please sign out and sign in again.');
+  }
+
+  async function handleEmailVerifiedUpdate(verifiedEmail: string) {
     if (!firebaseUser || !student) return;
-    const lockedStudent: StudentRecord = {
-      ...student,
-      email: updatedStudent.email?.trim().toLowerCase() || undefined,
-    };
-    await updateStudentSettingsFirestore(firebaseUser.uid, lockedStudent, { newPin });
-    setStudent(lockedStudent);
+    const updated = await updateVerifiedEmailFirestore(firebaseUser.uid, student, verifiedEmail);
+    setStudent(updated);
     if (DIRECT_ZPRN_LOGIN_ENABLED) {
-      saveDirectSessionStudent(firebaseUser.uid, lockedStudent);
+      saveDirectSessionStudent(firebaseUser.uid, updated);
+    }
+  }
+
+  async function handlePinResetViaOtp(
+    newPin: string,
+    recovery: { recoverySalt: string; recoveryHash: string; recoveryProof?: string }
+  ) {
+    if (!firebaseUser || !student) return;
+    const updated = await resetStudentPinViaEmailOtp(firebaseUser.uid, student, newPin, recovery);
+    setStudent(updated);
+    if (DIRECT_ZPRN_LOGIN_ENABLED) {
+      saveDirectSessionStudent(firebaseUser.uid, updated);
     }
   }
 
@@ -526,6 +623,7 @@ export default function App() {
     setOpenSavedComposer(false);
     setPendingInviteCode(null);
     setStudent(null);
+    setSessionToken(null);
     await signOutSession().catch(() => undefined);
     setLobbyNotice(`Account ${zprnToDelete} deleted.`);
     setVerifyOpen(true);
@@ -566,7 +664,9 @@ export default function App() {
         ) : pageView === 'settings' && firebaseUser && student ? (
           <SettingsPage
             student={student}
-            onSave={handleSaveSettings}
+            onEnsureSessionToken={ensureSessionTokenForSettings}
+            onEmailUpdated={handleEmailVerifiedUpdate}
+            onPinReset={handlePinResetViaOtp}
             onDeleteAccount={handleDeleteAccount}
             onBackHome={handleNavigateHome}
           />

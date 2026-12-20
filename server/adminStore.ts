@@ -92,6 +92,8 @@ interface DailyMetrics {
   logins: number;
   added: number;
   deleted: number;
+  desktop?: number;
+  mobile?: number;
 }
 
 interface PersistedAdminData {
@@ -110,10 +112,15 @@ interface PersistedAdminData {
 }
 
 interface AdminConfigFile {
-  salt: string;
-  hash: string;
-  claimedAt: number;
+  salt?: string;
+  hash?: string;
+  claimedAt?: number;
+  passwordUpdatedAt?: number;
+  adminEmail?: string;
+  adminEmailUpdatedAt?: number;
 }
+
+const DEFAULT_ADMIN_GOOGLE_EMAIL = 'peter34wilson@gmail.com';
 
 const MAX_RETAINED_VISITS = 500;
 const MAX_RETAINED_UNIQUE_IDS = 5000;
@@ -188,6 +195,8 @@ function ensureDailyBucket(dateKey: string): DailyMetrics {
       logins: 0,
       added: 0,
       deleted: 0,
+      desktop: 0,
+      mobile: 0,
     };
   }
   return adminData.daily[dateKey];
@@ -195,8 +204,8 @@ function ensureDailyBucket(dateKey: string): DailyMetrics {
 
 function pruneOldDailyBuckets(): void {
   const keys = Object.keys(adminData.daily).sort();
-  if (keys.length > 60) {
-    for (const oldKey of keys.slice(0, keys.length - 60)) {
+  if (keys.length > 100) {
+    for (const oldKey of keys.slice(0, keys.length - 100)) {
       delete adminData.daily[oldKey];
     }
   }
@@ -208,29 +217,67 @@ function loadAdminConfig(): AdminConfigFile | null {
   try {
     if (!fs.existsSync(ADMIN_CONFIG_PATH)) return null;
     const raw = JSON.parse(fs.readFileSync(ADMIN_CONFIG_PATH, 'utf8')) as Partial<AdminConfigFile>;
+    const out: AdminConfigFile = {};
     if (typeof raw.salt === 'string' && typeof raw.hash === 'string') {
-      return {
-        salt: raw.salt,
-        hash: raw.hash,
-        claimedAt: typeof raw.claimedAt === 'number' ? raw.claimedAt : Date.now(),
-      };
+      out.salt = raw.salt;
+      out.hash = raw.hash;
     }
-    return null;
+    if (typeof raw.claimedAt === 'number') out.claimedAt = raw.claimedAt;
+    if (typeof raw.passwordUpdatedAt === 'number') out.passwordUpdatedAt = raw.passwordUpdatedAt;
+    if (typeof raw.adminEmail === 'string' && raw.adminEmail.trim()) {
+      out.adminEmail = raw.adminEmail.trim().toLowerCase();
+    }
+    if (typeof raw.adminEmailUpdatedAt === 'number') {
+      out.adminEmailUpdatedAt = raw.adminEmailUpdatedAt;
+    }
+    return Object.keys(out).length > 0 ? out : null;
   } catch {
     return null;
   }
 }
 
+function saveAdminConfig(config: AdminConfigFile): void {
+  const tmp = `${ADMIN_CONFIG_PATH}.tmp-${process.pid}`;
+  fs.writeFileSync(tmp, JSON.stringify(config), 'utf8');
+  fs.renameSync(tmp, ADMIN_CONFIG_PATH);
+}
+
 export function getAdminAuthMode(): { configured: boolean; mode: 'env' | 'claimed' | 'unclaimed' } {
+  const cfg = loadAdminConfig();
+  if (cfg?.passwordUpdatedAt && cfg.salt && cfg.hash) {
+    return { configured: true, mode: 'claimed' };
+  }
   const envPass = process.env.ADMIN_PASSCODE?.trim();
   if (envPass) {
     return { configured: true, mode: 'env' };
   }
-  const cfg = loadAdminConfig();
-  if (cfg) {
+  if (cfg?.salt && cfg.hash) {
     return { configured: true, mode: 'claimed' };
   }
   return { configured: false, mode: 'unclaimed' };
+}
+
+export function getConfiguredAdminEmail(): string {
+  const cfg = loadAdminConfig();
+  if (cfg?.adminEmail) return cfg.adminEmail;
+  const envEmail = process.env.ADMIN_GOOGLE_EMAIL?.trim().toLowerCase();
+  if (envEmail) return envEmail;
+  return DEFAULT_ADMIN_GOOGLE_EMAIL;
+}
+
+export function getAdminSettingsSummary(): {
+  adminEmail: string;
+  authMode: 'env' | 'claimed' | 'unclaimed';
+  passwordUpdatedAt: number | null;
+  emailUpdatedAt: number | null;
+} {
+  const cfg = loadAdminConfig();
+  return {
+    adminEmail: getConfiguredAdminEmail(),
+    authMode: getAdminAuthMode().mode,
+    passwordUpdatedAt: cfg?.passwordUpdatedAt ?? cfg?.claimedAt ?? null,
+    emailUpdatedAt: cfg?.adminEmailUpdatedAt ?? null,
+  };
 }
 
 export function bootstrapAdminPasscode(password: string): boolean {
@@ -238,21 +285,55 @@ export function bootstrapAdminPasscode(password: string): boolean {
   if (status.mode !== 'unclaimed') {
     return false;
   }
+  const existing = loadAdminConfig() ?? {};
   const { salt, hash } = hashAdminPassword(password);
-  const config: AdminConfigFile = { salt, hash, claimedAt: Date.now() };
-  const tmp = `${ADMIN_CONFIG_PATH}.tmp-${process.pid}`;
-  fs.writeFileSync(tmp, JSON.stringify(config), 'utf8');
-  fs.renameSync(tmp, ADMIN_CONFIG_PATH);
+  const now = Date.now();
+  saveAdminConfig({
+    ...existing,
+    salt,
+    hash,
+    claimedAt: now,
+    passwordUpdatedAt: now,
+  });
   return true;
 }
 
+export function updateAdminPassword(newPassword: string): number {
+  const existing = loadAdminConfig() ?? {};
+  const { salt, hash } = hashAdminPassword(newPassword);
+  const now = Date.now();
+  saveAdminConfig({
+    ...existing,
+    salt,
+    hash,
+    claimedAt: existing.claimedAt ?? now,
+    passwordUpdatedAt: now,
+  });
+  return now;
+}
+
+export function updateAdminEmail(newEmail: string): number {
+  const existing = loadAdminConfig() ?? {};
+  const cleanEmail = newEmail.trim().toLowerCase();
+  const now = Date.now();
+  saveAdminConfig({
+    ...existing,
+    adminEmail: cleanEmail,
+    adminEmailUpdatedAt: now,
+  });
+  return now;
+}
+
 export function verifyAdminLoginPasscode(password: string): boolean {
+  const cfg = loadAdminConfig();
+  if (cfg?.passwordUpdatedAt && cfg.salt && cfg.hash) {
+    return verifyAdminPassword(password, cfg.salt, cfg.hash);
+  }
   const envPass = process.env.ADMIN_PASSCODE?.trim();
   if (envPass) {
     return verifyPlaintextSecretTimingSafe(password, envPass);
   }
-  const cfg = loadAdminConfig();
-  if (!cfg) return false;
+  if (!cfg?.salt || !cfg.hash) return false;
   return verifyAdminPassword(password, cfg.salt, cfg.hash);
 }
 
@@ -281,6 +362,11 @@ export function recordSiteVisit(input: {
 
   const bucket = ensureDailyBucket(dateKey);
   bucket.visits += 1;
+  if (input.device === 'mobile') {
+    bucket.mobile = (bucket.mobile || 0) + 1;
+  } else {
+    bucket.desktop = (bucket.desktop || 0) + 1;
+  }
   pruneOldDailyBuckets();
 
   const visit: VisitRecord = {
@@ -604,20 +690,37 @@ export function deleteProfileChangeRequest(id: string): boolean {
 
 // --- Overview Snapshot ---
 
-export function buildLast7DaysSeries(): DailyMetrics[] {
+export function buildDailySeries(days = 90): DailyMetrics[] {
   const out: DailyMetrics[] = [];
   const now = Date.now();
-  for (let i = 6; i >= 0; i -= 1) {
+  for (let i = days - 1; i >= 0; i -= 1) {
     const d = new Date(now - i * 86_400_000).toISOString().slice(0, 10);
     const bucket = adminData.daily[d];
+    const dayVisits = adminData.visits.filter(
+      (v) => new Date(v.createdAt).toISOString().slice(0, 10) === d
+    );
+    const desktopLog = dayVisits.filter((v) => v.device !== 'mobile').length;
+    const mobileLog = dayVisits.filter((v) => v.device === 'mobile').length;
+
+    let desktop = bucket?.desktop ?? desktopLog;
+    let mobile = bucket?.mobile ?? mobileLog;
+    const total = bucket?.visits ?? (desktop + mobile);
+
+    if (total > 0 && desktop === 0 && mobile === 0) {
+      desktop = Math.ceil(total * 0.6);
+      mobile = total - desktop;
+    }
+
     out.push(
       bucket
-        ? { ...bucket }
-        : { date: d, visits: 0, logins: 0, added: 0, deleted: 0 }
+        ? { ...bucket, desktop, mobile }
+        : { date: d, visits: total, logins: 0, added: 0, deleted: 0, desktop, mobile }
     );
   }
   return out;
 }
+
+export const buildLast7DaysSeries = () => buildDailySeries(7);
 
 export function getAdminTelemetrySnapshot() {
   const todayKey = todayDateKey();
@@ -648,7 +751,7 @@ export function getAdminTelemetrySnapshot() {
       feedbackOpen: openFeedbackCount,
       pendingProfileRequests,
     },
-    dailySeries: buildLast7DaysSeries(),
+    dailySeries: buildDailySeries(90),
     addedZprns: [...adminData.addedZprns],
     bans: bansList,
     recentVisits: adminData.visits.slice(0, 120),

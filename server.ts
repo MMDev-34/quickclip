@@ -1,10 +1,12 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { Resend } from 'resend';
+import * as XLSX from 'xlsx';
 import type { StudentRecord } from './src/types.ts';
 import {
   SlidingRateLimiter,
@@ -44,6 +46,7 @@ import {
   deleteFeedbackEntry,
   deleteProfileChangeRequest,
   getAdminAuthMode,
+  getAdminSettingsSummary,
   getAdminTelemetrySnapshot,
   getBanRecord,
   getProfileChangeRequestById,
@@ -54,6 +57,8 @@ import {
   recordSiteVisit,
   resolveProfileChangeRequest,
   unbanZprnAccount,
+  updateAdminEmail,
+  updateAdminPassword,
   updateFeedbackEntry,
   verifyAdminLoginPasscode,
   type FeedbackCategory,
@@ -97,6 +102,8 @@ interface PendingEmailOtp {
 }
 
 const pendingEmailOtps = new Map<string, PendingEmailOtp>();
+let pendingAdminEmailOtp: PendingEmailOtp | null = null;
+const ADMIN_OTP_SCOPE = '__QUICKCLIP_ADMIN_EMAIL__';
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const OTP_TTL_MS = 10 * 60 * 1000;
 const OTP_RESEND_COOLDOWN_MS = 30 * 1000;
@@ -142,7 +149,17 @@ function getAuthenticatedStudent(req: express.Request): StudentRecord | null {
   if (isZprnBanned(payload.zprn)) {
     return null;
   }
-  return findStudentByZprn(payload.zprn);
+  const existing = findStudentByZprn(payload.zprn);
+  if (existing) return existing;
+  if (!isStudentRegistryLoaded()) {
+    return {
+      zprn: payload.zprn,
+      fullName: payload.zprn,
+      department: 'Student',
+      year: 'Student',
+    };
+  }
+  return null;
 }
 
 function requireAdminAuth(
@@ -591,6 +608,7 @@ app.get('/api/auth/check-status', (req, res) => {
     banned: Boolean(ban),
     banReason: ban?.reason ?? null,
     exists,
+    registryLoaded: isStudentRegistryLoaded(),
     student:
       existing && !ban
         ? {
@@ -599,6 +617,321 @@ app.get('/api/auth/check-status', (req, res) => {
             fullName: formatFullNameWithMiddle(existing),
           }
         : null,
+  });
+});
+
+// --- Account Settings Email OTP & PIN Reset OTP Endpoints (Resend) ---
+
+type SettingsOtpPurpose = 'change_email' | 'reset_pin';
+
+interface PendingSettingsOtp {
+  zprn: string;
+  purpose: SettingsOtpPurpose;
+  email: string;
+  salt: string;
+  otpHash: string;
+  expiresAt: number;
+  attempts: number;
+  lastSentAt: number;
+}
+
+const pendingSettingsOtps = new Map<string, PendingSettingsOtp>();
+
+function settingsOtpKey(zprn: string, purpose: SettingsOtpPurpose): string {
+  return `${zprn}:${purpose}`;
+}
+
+async function sendSettingsOtpEmail(params: {
+  resendApiKey: string;
+  fromEmail: string;
+  toEmail: string;
+  firstName: string;
+  zprn: string;
+  otp: string;
+  purpose: SettingsOtpPurpose;
+}): Promise<{ ok: true } | { ok: false; error: string }> {
+  const safeName = escapeHtml(params.firstName);
+  const safeZprn = escapeHtml(params.zprn);
+  const isPinReset = params.purpose === 'reset_pin';
+  const subject = isPinReset
+    ? 'Your QuickClip PIN Reset OTP'
+    : 'Verify Your New QuickClip Email';
+  const heading = isPinReset
+    ? 'Reset your 6-digit PIN'
+    : 'Confirm your new email address';
+  const lead = isPinReset
+    ? `Hi ${safeName} (${safeZprn}), use the 6-digit verification code below to reset your QuickClip account PIN:`
+    : `Hi ${safeName} (${safeZprn}), use the 6-digit verification code below to confirm this email address for your QuickClip account:`;
+  const footer = isPinReset
+    ? 'This code expires in 10 minutes. If you did not request a PIN reset, you can safely ignore this email and keep your current PIN.'
+    : 'This code expires in 10 minutes. If you did not request an email change, you can safely ignore this email.';
+
+  try {
+    const resend = new Resend(params.resendApiKey);
+    const { error } = await resend.emails.send({
+      from: params.fromEmail,
+      to: params.toEmail,
+      subject,
+      html: `
+        <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 480px; margin: 0 auto; padding: 24px; color: #0f172a;">
+          <h2 style="margin: 0 0 12px; font-size: 20px;">${heading}</h2>
+          <p style="margin: 0 0 16px; font-size: 14px; color: #475569;">${lead}</p>
+          <div style="background: #f1f5f9; border-radius: 10px; padding: 16px; text-align: center; font-family: monospace; font-size: 28px; font-weight: 700; letter-spacing: 6px; color: #1d4ed8;">
+            ${params.otp}
+          </div>
+          <p style="margin: 16px 0 0; font-size: 12px; color: #64748b;">${footer}</p>
+        </div>
+      `,
+    });
+
+    if (error) {
+      return { ok: false, error: error.message || 'Resend could not deliver the verification email.' };
+    }
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to send verification email.',
+    };
+  }
+}
+
+async function handleSendSettingsOtp(
+  req: express.Request,
+  res: express.Response,
+  purpose: SettingsOtpPurpose
+): Promise<void> {
+  const student = getAuthenticatedStudent(req);
+  if (!student) {
+    res.status(401).json({ error: 'Session expired. Please sign in again to continue.' });
+    return;
+  }
+
+  const rawEmail = typeof req.body?.email === 'string' ? req.body.email : '';
+  const email = rawEmail.trim().toLowerCase();
+  if (!email || email.length > 120 || !EMAIL_REGEX.test(email)) {
+    res.status(400).json({ error: 'Enter a valid email address.' });
+    return;
+  }
+
+  const key = settingsOtpKey(student.zprn, purpose);
+  const now = Date.now();
+  const existingOtp = pendingSettingsOtps.get(key);
+  if (
+    existingOtp &&
+    existingOtp.email === email &&
+    now - existingOtp.lastSentAt < OTP_RESEND_COOLDOWN_MS
+  ) {
+    const waitSec = Math.ceil((OTP_RESEND_COOLDOWN_MS - (now - existingOtp.lastSentAt)) / 1000);
+    res.status(429).json({ error: `Please wait ${waitSec}s before requesting another code.` });
+    return;
+  }
+
+  const ip = getClientIp(req);
+  const limit = otpSendLimiter.check(`${ip}:${student.zprn}:${purpose}`);
+  if (!limit.allowed) {
+    res.status(429).json({
+      error: `Too many OTP requests. Please wait ${limit.retryAfterSec}s.`,
+    });
+    return;
+  }
+
+  const resendApiKey = process.env.RESEND_API_KEY?.trim();
+  if (!resendApiKey) {
+    res.status(503).json({
+      error: 'Email OTP service is not configured yet. Add RESEND_API_KEY in Settings -> Secrets.',
+    });
+    return;
+  }
+
+  const internal = findInternalStudentByZprn(student.zprn);
+  if (!internal && isStudentRegistryLoaded()) {
+    res.status(404).json({ error: 'Student ZPRN not found.' });
+    return;
+  }
+  const studentDisplayFirst =
+    internal?.firstName ||
+    internal?.fullName ||
+    (typeof req.body?.firstName === 'string' && req.body.firstName.trim()) ||
+    student.zprn;
+
+  const otp = String(crypto.randomInt(100000, 1000000));
+  const salt = generateSaltHex();
+  const otpHash = hashEmailOtp(student.zprn, `${purpose}:${email}`, otp, salt);
+
+  pendingSettingsOtps.set(key, {
+    zprn: student.zprn,
+    purpose,
+    email,
+    salt,
+    otpHash,
+    expiresAt: now + OTP_TTL_MS,
+    attempts: 0,
+    lastSentAt: now,
+  });
+
+  const fromEmail = process.env.RESEND_FROM_EMAIL?.trim() || 'onboarding@resend.dev';
+  const sendResult = await sendSettingsOtpEmail({
+    resendApiKey,
+    fromEmail,
+    toEmail: email,
+    firstName: studentDisplayFirst,
+    zprn: student.zprn,
+    otp,
+    purpose,
+  });
+
+  if (!sendResult.ok) {
+    pendingSettingsOtps.delete(key);
+    res.status(502).json({ error: sendResult.error });
+    return;
+  }
+
+  res.json({
+    ok: true,
+    maskedEmail: maskEmail(email),
+    expiresInSec: Math.floor(OTP_TTL_MS / 1000),
+    cooldownSec: Math.floor(OTP_RESEND_COOLDOWN_MS / 1000),
+  });
+}
+
+function verifyPendingSettingsOtpOrRespond(
+  req: express.Request,
+  res: express.Response,
+  purpose: SettingsOtpPurpose
+): { zprn: string; email: string } | null {
+  const student = getAuthenticatedStudent(req);
+  if (!student) {
+    res.status(401).json({ error: 'Session expired. Please sign in again to continue.' });
+    return null;
+  }
+
+  const ip = getClientIp(req);
+  const limit = otpVerifyLimiter.check(`${ip}:${student.zprn}:${purpose}`);
+  if (!limit.allowed) {
+    res.status(429).json({
+      error: `Too many OTP verification attempts. Please wait ${limit.retryAfterSec}s.`,
+    });
+    return null;
+  }
+
+  const rawEmail = typeof req.body?.email === 'string' ? req.body.email : '';
+  const email = rawEmail.trim().toLowerCase();
+  const otp = typeof req.body?.otp === 'string' ? req.body.otp.trim() : '';
+
+  if (!email || !EMAIL_REGEX.test(email)) {
+    res.status(400).json({ error: 'Enter a valid email address.' });
+    return null;
+  }
+  if (!/^\d{6}$/.test(otp)) {
+    res.status(400).json({ error: 'Enter the 6-digit OTP sent to your email.' });
+    return null;
+  }
+
+  const key = settingsOtpKey(student.zprn, purpose);
+  const record = pendingSettingsOtps.get(key);
+  if (!record || record.email !== email) {
+    res.status(400).json({ error: 'No active OTP found for this email. Request a new code.' });
+    return null;
+  }
+
+  if (Date.now() > record.expiresAt) {
+    pendingSettingsOtps.delete(key);
+    res.status(400).json({ error: 'Verification code expired. Please request a new OTP.' });
+    return null;
+  }
+
+  const matched = verifyEmailOtpHash(
+    student.zprn,
+    `${purpose}:${email}`,
+    otp,
+    record.salt,
+    record.otpHash
+  );
+  if (!matched) {
+    record.attempts += 1;
+    if (record.attempts >= 5) {
+      pendingSettingsOtps.delete(key);
+      res.status(400).json({ error: 'Too many wrong codes. Please request a new OTP.' });
+      return null;
+    }
+    res.status(403).json({ error: 'Incorrect verification code. Please try again.' });
+    return null;
+  }
+
+  pendingSettingsOtps.delete(key);
+  return { zprn: student.zprn, email };
+}
+
+app.post('/api/settings/email-otp/send', async (req, res) => {
+  await handleSendSettingsOtp(req, res, 'change_email');
+});
+
+app.post('/api/settings/email-otp/verify', (req, res) => {
+  const verified = verifyPendingSettingsOtpOrRespond(req, res, 'change_email');
+  if (!verified) return;
+
+  recordAccountEvent({
+    eventType: 'account_updated',
+    zprn: verified.zprn,
+    detail: `Verified updated email (${maskEmail(verified.email)})`,
+    actor: 'student',
+  });
+
+  res.json({
+    ok: true,
+    email: verified.email,
+    emailVerifiedToken: signEmailVerifiedToken(verified.zprn, verified.email),
+  });
+});
+
+app.post('/api/settings/pin-otp/send', async (req, res) => {
+  await handleSendSettingsOtp(req, res, 'reset_pin');
+});
+
+app.post('/api/settings/pin-otp/verify', (req, res) => {
+  const verified = verifyPendingSettingsOtpOrRespond(req, res, 'reset_pin');
+  if (!verified) return;
+
+  const internal = findInternalStudentByZprn(verified.zprn);
+  if (!internal && isStudentRegistryLoaded()) {
+    res.status(404).json({ error: 'Student ZPRN not found.' });
+    return;
+  }
+
+  const resolvedMiddle =
+    internal?.middleName ??
+    (typeof req.body?.middleName === 'string' ? req.body.middleName.trim() : '');
+  const resolvedDept =
+    internal?.department ??
+    (typeof req.body?.department === 'string' ? req.body.department.trim() : '');
+  const resolvedName = internal ? formatFullNameWithMiddle(internal) : verified.zprn;
+
+  const providedSalt =
+    typeof req.body?.recoverySalt === 'string' ? req.body.recoverySalt.trim() : '';
+  const hasExistingSalt = /^[a-f0-9]{32}$/.test(providedSalt);
+  const recoverySalt = hasExistingSalt ? providedSalt : generateSaltHex();
+  const recoveryHash = computeRecoveryHash(
+    verified.zprn,
+    resolvedMiddle,
+    resolvedDept,
+    recoverySalt
+  );
+
+  recordAccountEvent({
+    eventType: 'account_updated',
+    zprn: verified.zprn,
+    studentName: resolvedName,
+    detail: 'Verified email OTP for 6-digit PIN reset',
+    actor: 'student',
+  });
+
+  res.json({
+    ok: true,
+    email: verified.email,
+    recoverySalt,
+    recoveryHash,
+    recoveryProof: hasExistingSalt ? recoveryHash : undefined,
   });
 });
 
@@ -635,11 +968,6 @@ app.post('/api/profile-requests', (req, res) => {
     return;
   }
 
-  const existing = findInternalStudentByZprn(zprn);
-  if (!existing) {
-    res.status(404).json({ error: 'Student account not found in the registry.' });
-    return;
-  }
   if (isZprnBanned(zprn)) {
     res.status(403).json({ error: 'Banned accounts cannot submit profile change requests.' });
     return;
@@ -667,11 +995,35 @@ app.post('/api/profile-requests', (req, res) => {
     return;
   }
 
-  const sameFirst = requestedFirstName === (existing.firstName || '').trim();
-  const sameMiddle = requestedMiddleName === (existing.middleName || '').trim();
-  const sameSurname = requestedSurname === (existing.surname || '').trim();
-  const sameDept = requestedDepartment === (existing.department || '').trim();
-  const sameYear = requestedYear === (existing.year || '').trim();
+  const serverExisting = findInternalStudentByZprn(zprn);
+  const currentFirstName =
+    serverExisting?.firstName?.trim() ??
+    (typeof req.body?.currentFirstName === 'string' ? req.body.currentFirstName.trim().slice(0, 40) : '');
+  const currentMiddleName =
+    serverExisting?.middleName?.trim() ??
+    (typeof req.body?.currentMiddleName === 'string' ? req.body.currentMiddleName.trim().slice(0, 40) : '');
+  const currentSurname =
+    serverExisting?.surname?.trim() ??
+    (typeof req.body?.currentSurname === 'string' ? req.body.currentSurname.trim().slice(0, 40) : '');
+  const currentDepartment =
+    serverExisting?.department?.trim() ??
+    (typeof req.body?.currentDepartment === 'string' ? req.body.currentDepartment.trim().slice(0, 80) : '');
+  const currentYear =
+    serverExisting?.year?.trim() ??
+    (typeof req.body?.currentYear === 'string' ? req.body.currentYear.trim().slice(0, 40) : '');
+
+  if (!serverExisting && (!currentFirstName || !currentDepartment || !currentYear)) {
+    res.status(404).json({
+      error: 'Student account not found in the registry. Please check your ZPRN or contact the admin.',
+    });
+    return;
+  }
+
+  const sameFirst = requestedFirstName === currentFirstName;
+  const sameMiddle = requestedMiddleName === currentMiddleName;
+  const sameSurname = requestedSurname === currentSurname;
+  const sameDept = requestedDepartment === currentDepartment;
+  const sameYear = requestedYear === currentYear;
 
   if (sameFirst && sameMiddle && sameSurname && sameDept && sameYear) {
     res.status(400).json({
@@ -680,12 +1032,17 @@ app.post('/api/profile-requests', (req, res) => {
     return;
   }
 
+  const currentName = serverExisting
+    ? formatFullNameWithMiddle(serverExisting)
+    : [currentFirstName, currentMiddleName, currentSurname].filter(Boolean).join(' ').slice(0, 100) ||
+      (typeof req.body?.currentName === 'string' ? req.body.currentName.trim().slice(0, 100) : zprn);
+
   try {
     const request = createProfileChangeRequest({
-      zprn: existing.zprn,
-      currentName: formatFullNameWithMiddle(existing),
-      currentDepartment: existing.department,
-      currentYear: existing.year,
+      zprn: serverExisting ? serverExisting.zprn : zprn,
+      currentName,
+      currentDepartment,
+      currentYear,
       requestedFirstName,
       requestedMiddleName,
       requestedSurname,
@@ -949,41 +1306,89 @@ app.post('/api/admin/students', requireAdminAuth, (req, res) => {
 
 app.patch('/api/admin/students/:zprn', requireAdminAuth, (req, res) => {
   const zprn = normalizeZprn(req.params.zprn || '');
+  if (!/^[A-Z0-9]{6,20}$/.test(zprn)) {
+    res.status(400).json({ error: 'Valid ZPRN required.' });
+    return;
+  }
+  const hasLocalRecord = Boolean(findInternalStudentByZprn(zprn));
   try {
-    const { previous, updated } = updateStudentInRegistry(zprn, {
-      firstName: typeof req.body?.firstName === 'string' ? req.body.firstName : undefined,
-      middleName: typeof req.body?.middleName === 'string' ? req.body.middleName : undefined,
-      surname: typeof req.body?.surname === 'string' ? req.body.surname : undefined,
-      department: typeof req.body?.department === 'string' ? req.body.department : undefined,
-      year: typeof req.body?.year === 'string' ? req.body.year : undefined,
-    });
-    const displayName = formatFullNameWithMiddle(updated);
-    const changes: string[] = [];
-    if (formatFullNameWithMiddle(previous) !== displayName) {
-      changes.push(`name -> ${displayName}`);
+    if (hasLocalRecord) {
+      const { previous, updated } = updateStudentInRegistry(zprn, {
+        firstName: typeof req.body?.firstName === 'string' ? req.body.firstName : undefined,
+        middleName: typeof req.body?.middleName === 'string' ? req.body.middleName : undefined,
+        surname: typeof req.body?.surname === 'string' ? req.body.surname : undefined,
+        department: typeof req.body?.department === 'string' ? req.body.department : undefined,
+        year: typeof req.body?.year === 'string' ? req.body.year : undefined,
+      });
+      const displayName = formatFullNameWithMiddle(updated);
+      const changes: string[] = [];
+      if (formatFullNameWithMiddle(previous) !== displayName) {
+        changes.push(`name -> ${displayName}`);
+      }
+      if (previous.department !== updated.department) {
+        changes.push(`branch -> ${updated.department}`);
+      }
+      if (previous.year !== updated.year) {
+        changes.push(`year -> ${updated.year}`);
+      }
+      recordAccountEvent({
+        eventType: 'account_updated',
+        zprn: updated.zprn,
+        studentName: displayName,
+        detail: changes.length > 0 ? `Updated ${changes.join(', ')}` : 'Updated student profile',
+        actor: 'admin',
+      });
+      const ban = getBanRecord(updated.zprn);
+      res.json({
+        student: {
+          ...updated,
+          fullName: displayName,
+          banned: Boolean(ban),
+          banReason: ban?.reason ?? null,
+          bannedAt: ban?.bannedAt ?? null,
+          adminAdded: isAdminAddedZprn(updated.zprn),
+        },
+      });
+      return;
     }
-    if (previous.department !== updated.department) {
-      changes.push(`branch -> ${updated.department}`);
+
+    // Student lives in Firestore studentRegistry (no local server/students.json entry)
+    const firstName =
+      typeof req.body?.firstName === 'string' ? req.body.firstName.trim().slice(0, 40) : '';
+    const middleName =
+      typeof req.body?.middleName === 'string' ? req.body.middleName.trim().slice(0, 40) : '';
+    const surname =
+      typeof req.body?.surname === 'string' ? req.body.surname.trim().slice(0, 40) : '';
+    const department =
+      typeof req.body?.department === 'string' ? req.body.department.trim().slice(0, 80) : '';
+    const year = typeof req.body?.year === 'string' ? req.body.year.trim().slice(0, 40) : '';
+
+    if (!firstName || !department || !year) {
+      res.status(400).json({ error: 'First name, branch, and year are required.' });
+      return;
     }
-    if (previous.year !== updated.year) {
-      changes.push(`year -> ${updated.year}`);
-    }
+    const displayName = [firstName, middleName, surname].filter(Boolean).join(' ').slice(0, 100);
     recordAccountEvent({
       eventType: 'account_updated',
-      zprn: updated.zprn,
+      zprn,
       studentName: displayName,
-      detail: changes.length > 0 ? `Updated ${changes.join(', ')}` : 'Updated student profile',
+      detail: `Updated profile (${displayName}, ${department}, ${year})`,
       actor: 'admin',
     });
-    const ban = getBanRecord(updated.zprn);
+    const ban = getBanRecord(zprn);
     res.json({
       student: {
-        ...updated,
+        zprn,
+        firstName,
+        middleName,
+        surname,
         fullName: displayName,
+        department,
+        year,
         banned: Boolean(ban),
         banReason: ban?.reason ?? null,
         bannedAt: ban?.bannedAt ?? null,
-        adminAdded: isAdminAddedZprn(updated.zprn),
+        adminAdded: isAdminAddedZprn(zprn),
       },
     });
   } catch (err) {
@@ -1105,15 +1510,59 @@ app.patch('/api/admin/profile-requests/:id', requireAdminAuth, (req, res) => {
   const targetYear =
     typeof req.body?.year === 'string' ? req.body.year : existingReq.requestedYear;
 
+  const cleanFirst = targetFirstName.trim().slice(0, 40);
+  const cleanMiddle = targetMiddleName.trim().slice(0, 40);
+  const cleanSurname = targetSurname.trim().slice(0, 40);
+  const cleanDept = targetDepartment.trim().slice(0, 80);
+  const cleanYear = targetYear.trim().slice(0, 40);
+
+  if (!cleanFirst || cleanDept.length < 2 || cleanYear.length < 2) {
+    res.status(400).json({ error: 'First name, branch, and year are required.' });
+    return;
+  }
+
   try {
-    const { updated } = updateStudentInRegistry(existingReq.zprn, {
-      firstName: targetFirstName,
-      middleName: targetMiddleName,
-      surname: targetSurname,
-      department: targetDepartment,
-      year: targetYear,
-    });
-    const displayName = formatFullNameWithMiddle(updated);
+    const existsLocally = Boolean(findInternalStudentByZprn(existingReq.zprn));
+    let updated: {
+      zprn: string;
+      firstName: string;
+      middleName: string;
+      surname: string;
+      department: string;
+      year: string;
+    };
+
+    if (existsLocally) {
+      const result = updateStudentInRegistry(existingReq.zprn, {
+        firstName: cleanFirst,
+        middleName: cleanMiddle,
+        surname: cleanSurname,
+        department: cleanDept,
+        year: cleanYear,
+      });
+      updated = {
+        zprn: result.updated.zprn,
+        firstName: result.updated.firstName || cleanFirst,
+        middleName: result.updated.middleName || '',
+        surname: result.updated.surname || '',
+        department: result.updated.department,
+        year: result.updated.year,
+      };
+    } else {
+      updated = {
+        zprn: existingReq.zprn,
+        firstName: cleanFirst,
+        middleName: cleanMiddle,
+        surname: cleanSurname,
+        department: cleanDept,
+        year: cleanYear,
+      };
+    }
+
+    const displayName = [updated.firstName, updated.middleName, updated.surname]
+      .filter(Boolean)
+      .join(' ')
+      .slice(0, 100);
     const updatedReq = resolveProfileChangeRequest(id, {
       status: 'approved',
       adminNote,
@@ -1158,6 +1607,236 @@ app.delete('/api/admin/profile-requests/:id', requireAdminAuth, (req, res) => {
   res.json({ ok: true });
 });
 
+app.get('/api/admin/settings', requireAdminAuth, (_req, res) => {
+  const summary = getAdminSettingsSummary();
+  res.json({
+    ...summary,
+    resendConfigured: Boolean(process.env.RESEND_API_KEY?.trim()),
+  });
+});
+
+app.post('/api/admin/settings/password', requireAdminAuth, (req, res) => {
+  const ip = getClientIp(req);
+  const limit = adminLoginLimiter.check(`pwd:${ip}`);
+  if (!limit.allowed) {
+    res.status(429).json({ error: `Too many password attempts. Wait ${limit.retryAfterSec}s.` });
+    return;
+  }
+
+  const currentPassword =
+    typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
+  const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword.trim() : '';
+
+  if (!currentPassword || !verifyAdminLoginPasscode(currentPassword)) {
+    res.status(401).json({ error: 'Current admin password is incorrect.' });
+    return;
+  }
+  if (newPassword.length < 8 || newPassword.length > 128) {
+    res.status(400).json({ error: 'New password must be between 8 and 128 characters.' });
+    return;
+  }
+  if (newPassword === currentPassword) {
+    res.status(400).json({ error: 'New password must be different from the current password.' });
+    return;
+  }
+
+  const passwordUpdatedAt = updateAdminPassword(newPassword);
+  recordAccountEvent({
+    eventType: 'account_updated',
+    zprn: '',
+    studentName: 'Administrator',
+    detail: 'Updated admin console password',
+    actor: 'admin',
+  });
+  res.json({ ok: true, passwordUpdatedAt });
+});
+
+app.post('/api/admin/settings/email/send-otp', requireAdminAuth, async (req, res) => {
+  const ip = getClientIp(req);
+  const limit = otpSendLimiter.check(`admin-email:${ip}`);
+  if (!limit.allowed) {
+    res.status(429).json({
+      error: `Too many OTP requests. Please wait ${limit.retryAfterSec}s.`,
+    });
+    return;
+  }
+
+  const newEmail = typeof req.body?.newEmail === 'string' ? req.body.newEmail.trim().toLowerCase() : '';
+  if (!newEmail || newEmail.length > 120 || !EMAIL_REGEX.test(newEmail)) {
+    res.status(400).json({ error: 'Enter a valid email address.' });
+    return;
+  }
+
+  const now = Date.now();
+  if (pendingAdminEmailOtp && now - pendingAdminEmailOtp.lastSentAt < OTP_RESEND_COOLDOWN_MS) {
+    const waitSec = Math.ceil(
+      (OTP_RESEND_COOLDOWN_MS - (now - pendingAdminEmailOtp.lastSentAt)) / 1000
+    );
+    res.status(429).json({ error: `Please wait ${waitSec}s before requesting another code.` });
+    return;
+  }
+
+  const resendApiKey = process.env.RESEND_API_KEY?.trim();
+  if (!resendApiKey) {
+    res.status(503).json({
+      error: 'Email OTP service is not configured yet. Add RESEND_API_KEY in environment secrets.',
+    });
+    return;
+  }
+
+  const otp = String(crypto.randomInt(100000, 1000000));
+  const salt = generateSaltHex();
+  const otpHash = hashEmailOtp(ADMIN_OTP_SCOPE, newEmail, otp, salt);
+
+  pendingAdminEmailOtp = {
+    email: newEmail,
+    salt,
+    otpHash,
+    expiresAt: now + OTP_TTL_MS,
+    attempts: 0,
+    lastSentAt: now,
+  };
+
+  const fromEmail = process.env.RESEND_FROM_EMAIL?.trim() || 'onboarding@resend.dev';
+  const safeEmail = escapeHtml(newEmail);
+
+  try {
+    const resend = new Resend(resendApiKey);
+    const { error } = await resend.emails.send({
+      from: fromEmail,
+      to: newEmail,
+      subject: 'QuickClip Admin Email Change OTP',
+      html: `
+        <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 480px; margin: 0 auto; padding: 24px; color: #0f172a;">
+          <h2 style="margin: 0 0 12px; font-size: 20px;">Confirm your new QuickClip admin email</h2>
+          <p style="margin: 0 0 16px; font-size: 14px; color: #475569;">
+            Enter the 6-digit verification code below in the QuickClip Admin Settings panel to update the admin email to <strong>${safeEmail}</strong>:
+          </p>
+          <div style="background: #f1f5f9; border-radius: 10px; padding: 16px; text-align: center; font-family: monospace; font-size: 28px; font-weight: 700; letter-spacing: 6px; color: #1d4ed8;">
+            ${otp}
+          </div>
+          <p style="margin: 16px 0 0; font-size: 12px; color: #64748b;">
+            This code expires in 10 minutes. If you did not request this change, update your admin password immediately.
+          </p>
+        </div>
+      `,
+    });
+
+    if (error) {
+      pendingAdminEmailOtp = null;
+      console.error('Resend admin OTP error:', error);
+      res.status(502).json({
+        error:
+          error.message ||
+          'Unable to send verification email. Verify your sender domain in Resend.',
+      });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      maskedEmail: maskEmail(newEmail),
+      expiresInSec: Math.floor(OTP_TTL_MS / 1000),
+    });
+  } catch (err) {
+    pendingAdminEmailOtp = null;
+    console.error('Admin OTP send exception:', err);
+    res.status(502).json({ error: 'Email delivery failed. Check your Resend configuration.' });
+  }
+});
+
+app.post('/api/admin/settings/email/verify-otp', requireAdminAuth, (req, res) => {
+  const ip = getClientIp(req);
+  const limit = otpVerifyLimiter.check(`admin-email-verify:${ip}`);
+  if (!limit.allowed) {
+    res.status(429).json({ error: `Too many verification attempts. Wait ${limit.retryAfterSec}s.` });
+    return;
+  }
+
+  const newEmail = typeof req.body?.newEmail === 'string' ? req.body.newEmail.trim().toLowerCase() : '';
+  const otp = typeof req.body?.otp === 'string' ? req.body.otp.replace(/\D/g, '') : '';
+
+  if (!newEmail || !EMAIL_REGEX.test(newEmail) || otp.length !== 6) {
+    res.status(400).json({ error: 'Enter the email address and 6-digit OTP code.' });
+    return;
+  }
+
+  if (!pendingAdminEmailOtp) {
+    res.status(400).json({ error: 'No pending OTP found. Request a new verification code.' });
+    return;
+  }
+
+  if (Date.now() > pendingAdminEmailOtp.expiresAt) {
+    pendingAdminEmailOtp = null;
+    res.status(400).json({ error: 'Verification code expired. Request a new OTP.' });
+    return;
+  }
+
+  if (pendingAdminEmailOtp.email !== newEmail) {
+    res.status(400).json({ error: 'Email address does not match the pending OTP request.' });
+    return;
+  }
+
+  if (pendingAdminEmailOtp.attempts >= 5) {
+    pendingAdminEmailOtp = null;
+    res.status(429).json({ error: 'Too many incorrect attempts. Request a new OTP.' });
+    return;
+  }
+
+  pendingAdminEmailOtp.attempts += 1;
+  const ok = verifyEmailOtpHash(
+    ADMIN_OTP_SCOPE,
+    newEmail,
+    otp,
+    pendingAdminEmailOtp.salt,
+    pendingAdminEmailOtp.otpHash
+  );
+  if (!ok) {
+    res.status(400).json({ error: 'Incorrect verification code. Please check your inbox.' });
+    return;
+  }
+
+  pendingAdminEmailOtp = null;
+  const emailUpdatedAt = updateAdminEmail(newEmail);
+  recordAccountEvent({
+    eventType: 'account_updated',
+    zprn: '',
+    studentName: 'Administrator',
+    detail: `Verified and updated admin email (${maskEmail(newEmail)})`,
+    actor: 'admin',
+  });
+  res.json({ ok: true, adminEmail: newEmail, emailUpdatedAt });
+});
+
+app.get('/api/admin/registry/bundled-excel', requireAdminAuth, (_req, res) => {
+  const filePath = path.resolve(__dirname, 'students_final_list.xlsx');
+  if (!filePath.startsWith(__dirname + path.sep) || !fs.existsSync(filePath)) {
+    res.status(404).json({ error: 'students_final_list.xlsx was not found on the server.' });
+    return;
+  }
+  try {
+    const buf = fs.readFileSync(filePath);
+    const workbook = XLSX.read(buf, { type: 'buffer' });
+    const firstSheetName = workbook.SheetNames[0];
+    if (!firstSheetName) {
+      res.status(400).json({ error: 'Spreadsheet has no sheets.' });
+      return;
+    }
+    const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(
+      workbook.Sheets[firstSheetName],
+      { defval: '' }
+    );
+    res.json({
+      fileName: 'students_final_list.xlsx',
+      rowCount: rows.length,
+      rows,
+    });
+  } catch (err) {
+    console.error('Failed to read students_final_list.xlsx:', err);
+    res.status(500).json({ error: 'Failed to read students_final_list.xlsx on the server.' });
+  }
+});
+
 const pruneTimer = setInterval(() => {
   zPrnLookupLimiter.prune();
   identityVerifyLimiter.prune();
@@ -1173,6 +1852,9 @@ const pruneTimer = setInterval(() => {
     if (now > entry.expiresAt) {
       pendingEmailOtps.delete(key);
     }
+  }
+  if (pendingAdminEmailOtp && now > pendingAdminEmailOtp.expiresAt) {
+    pendingAdminEmailOtp = null;
   }
 }, 60_000);
 pruneTimer.unref();

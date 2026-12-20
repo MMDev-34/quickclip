@@ -189,6 +189,8 @@ export interface AdminDailyMetric {
   logins: number;
   added: number;
   deleted: number;
+  desktop?: number;
+  mobile?: number;
 }
 
 export interface AdminStudentRow {
@@ -203,6 +205,25 @@ export interface AdminStudentRow {
   banReason: string | null;
   bannedAt: number | null;
   adminAdded: boolean;
+}
+
+export interface AdminRegisteredAccount {
+  zprn: string;
+  ownerUid: string;
+  fullName: string;
+  firstName: string;
+  middleName: string;
+  surname: string;
+  department: string;
+  year: string;
+  email: string;
+  emailVerified: boolean;
+  hasPinAccount: boolean;
+  registeredAt: number;
+  updatedAt: number;
+  banned: boolean;
+  banReason: string | null;
+  bannedAt: number | null;
 }
 
 export interface AdminOverviewData {
@@ -232,4 +253,22 @@ export interface AdminOverviewData {
   };
 }
 
+export interface StudentRegistryEntry {
+  zprn: string;
+  firstName: string;
+  middleName: string;
+  surname: string;
+  fullName: string;
+  department: string;
+  year: string;
+  updatedByEmail?: string;
+  updatedAt?: number;
+}
 
+export interface AdminSettingsData {
+  adminEmail: string;
+  authMode: 'env' | 'claimed' | 'unclaimed';
+  passwordUpdatedAt: number | null;
+  emailUpdatedAt: number | null;
+  resendConfigured: boolean;
+}

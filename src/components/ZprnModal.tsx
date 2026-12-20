@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  checkZprnAccountStatus,
   directLoginWithZprn,
   formatRoomCode,
   sendEmailOtp,
@@ -26,13 +27,17 @@ import {
 import { DIRECT_ZPRN_LOGIN_ENABLED, saveDirectSessionStudent } from '../authMode';
 import { ensureAnonymousSession } from '../firebase';
 import {
+  checkFirestoreBanned,
+  lookupStudentInFirestoreRegistry,
+} from '../services/firestoreAdmin';
+import {
   getStudentAccountMeta,
   loginStudentWithPin,
   registerStudentWithPin,
   resetStudentPinAndLogin,
   type RegisteredAccountMeta,
 } from '../services/firestoreRooms';
-import type { StudentRecord } from '../types';
+import type { StudentRecord, StudentRegistryEntry } from '../types';
 
 export type VerifyIntent = 'verify' | 'create' | 'join';
 type AuthTab = 'login' | 'register';
@@ -57,7 +62,7 @@ interface ZprnModalProps {
   targetRoomCode?: string | null;
   currentStudent: StudentRecord | null;
   onClose: () => void;
-  onVerified: (student: StudentRecord) => void;
+  onVerified: (student: StudentRecord, sessionToken?: string) => void;
 }
 
 function splitNameParts(fullName: string, first?: string, sur?: string): {
@@ -90,7 +95,26 @@ function studentFromAccountMeta(meta: RegisteredAccountMeta): StudentRecord {
 }
 
 function normalizeInputZprn(raw: string): string {
-  return raw.trim().toUpperCase().replace(/\s+/g, '');
+  return raw.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+function studentFromRegistryEntry(entry: StudentRegistryEntry): StudentRecord {
+  const fullName =
+    entry.fullName?.trim() ||
+    [entry.firstName, entry.middleName, entry.surname]
+      .filter(Boolean)
+      .join(' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  return {
+    zprn: entry.zprn,
+    firstName: entry.firstName,
+    middleName: entry.middleName,
+    surname: entry.surname,
+    fullName: fullName || entry.firstName || entry.zprn,
+    department: entry.department,
+    year: entry.year,
+  };
 }
 
 function digitsOnlyPin(raw: string): string {
@@ -263,10 +287,21 @@ export function ZprnModal({
     setLookupLoading(true);
     if (showErrors) setError(null);
     try {
-      const res = await verifyZprn(targetZprn);
       await ensureAnonymousSession();
+      const firestoreRecord = await lookupStudentInFirestoreRegistry(targetZprn);
+      const res: VerifyZprnResponse = firestoreRecord
+        ? {
+            zprn: firestoreRecord.zprn,
+            hasMiddleName: Boolean(firestoreRecord.middleName.trim()),
+          }
+        : await verifyZprn(targetZprn);
       const meta = await getStudentAccountMeta(res.zprn);
       if (lookupSeqRef.current !== seq) return;
+      const fsBan = await checkFirestoreBanned(res.zprn);
+      if (fsBan) {
+        setError(`Account ${res.zprn} is suspended (${fsBan}).`);
+        return;
+      }
       setZprnCheck(res);
       setAccountMeta(meta);
       setLoginPin('');
@@ -319,15 +354,47 @@ export function ZprnModal({
       setError('Enter your college ZPRN.');
       return;
     }
+    if (!/^[A-Z0-9]{6,20}$/.test(cleaned)) {
+      setError('ZPRN must be 6–20 letters or numbers.');
+      return;
+    }
     setSubmitLoading(true);
     setError(null);
     try {
-      const res = await directLoginWithZprn(cleaned);
       const user = await ensureAnonymousSession();
+      const [firestoreEntry, firestoreBanReason, serverStatus] = await Promise.all([
+        lookupStudentInFirestoreRegistry(cleaned),
+        checkFirestoreBanned(cleaned),
+        checkZprnAccountStatus(cleaned).catch(() => null),
+      ]);
+
+      const banReason = firestoreBanReason || (serverStatus?.banned ? serverStatus.banReason : null);
+      if (banReason) {
+        setError(`Account ${cleaned} is suspended: ${banReason}`);
+        return;
+      }
+
+      if (firestoreEntry) {
+        const student = studentFromRegistryEntry(firestoreEntry);
+        const serverRes = await directLoginWithZprn(cleaned).catch(() => null);
+        saveDirectSessionStudent(user.uid, student);
+        onVerified(student, serverRes?.token);
+        return;
+      }
+
+      // Fallback to server-side students.json registry if present
+      const res = await directLoginWithZprn(cleaned);
       saveDirectSessionStudent(user.uid, res.student);
-      onVerified(res.student);
+      onVerified(res.student, res.token);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'ZPRN login failed.');
+      const status = (err as { status?: number })?.status;
+      if (status === 503) {
+        setError(
+          'ZPRN not found in the student registry. Please check your ZPRN or ask your admin to upload it in the Student Registry.'
+        );
+      } else {
+        setError(err instanceof Error ? err.message : 'ZPRN login failed.');
+      }
     } finally {
       setSubmitLoading(false);
     }
@@ -411,7 +478,14 @@ export function ZprnModal({
       );
       onVerified(resetStudent);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not reset PIN.');
+      const status = (err as { status?: number })?.status;
+      setError(
+        status === 503
+          ? 'Recovery verification is temporarily unavailable. Please contact the admin.'
+          : err instanceof Error
+            ? err.message
+            : 'Could not reset PIN.'
+      );
     } finally {
       setSubmitLoading(false);
     }
@@ -453,7 +527,14 @@ export function ZprnModal({
       setRegConfirmPin('');
     } catch (err) {
       setVerifiedIdentity(null);
-      setError(err instanceof Error ? err.message : 'Could not verify your ZPRN and name.');
+      const status = (err as { status?: number })?.status;
+      setError(
+        status === 503
+          ? 'Identity verification is temporarily unavailable. Please contact the admin.'
+          : err instanceof Error
+            ? err.message
+            : 'Could not verify your ZPRN and name.'
+      );
     } finally {
       setVerifyIdentityLoading(false);
     }

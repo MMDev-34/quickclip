@@ -1,6 +1,7 @@
 import type {
   AdminBanRecord,
   AdminOverviewData,
+  AdminSettingsData,
   AdminStudentRow,
   FeedbackCategory,
   FeedbackItem,
@@ -128,6 +129,83 @@ export async function verifyRecovery(payload: {
   return parseJsonOrThrow<VerifyRecoveryResponse>(res);
 }
 
+export interface VerifySettingsEmailOtpResponse {
+  ok: boolean;
+  email: string;
+  emailVerifiedToken: string;
+}
+
+export interface VerifySettingsPinOtpResponse {
+  ok: boolean;
+  email: string;
+  recoverySalt: string;
+  recoveryHash: string;
+  recoveryProof?: string;
+}
+
+function studentAuthHeaders(token: string): Record<string, string> {
+  return {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${token}`,
+  };
+}
+
+export async function sendSettingsEmailOtp(
+  sessionToken: string,
+  email: string,
+  firstName?: string
+): Promise<SendEmailOtpResponse> {
+  const res = await fetch('/api/settings/email-otp/send', {
+    method: 'POST',
+    headers: studentAuthHeaders(sessionToken),
+    body: JSON.stringify(firstName ? { email, firstName } : { email }),
+  });
+  return parseJsonOrThrow<SendEmailOtpResponse>(res);
+}
+
+export async function verifySettingsEmailOtp(
+  sessionToken: string,
+  payload: { email: string; otp: string }
+): Promise<VerifySettingsEmailOtpResponse> {
+  const res = await fetch('/api/settings/email-otp/verify', {
+    method: 'POST',
+    headers: studentAuthHeaders(sessionToken),
+    body: JSON.stringify(payload),
+  });
+  return parseJsonOrThrow<VerifySettingsEmailOtpResponse>(res);
+}
+
+export async function sendSettingsPinOtp(
+  sessionToken: string,
+  email: string,
+  firstName?: string
+): Promise<SendEmailOtpResponse> {
+  const res = await fetch('/api/settings/pin-otp/send', {
+    method: 'POST',
+    headers: studentAuthHeaders(sessionToken),
+    body: JSON.stringify(firstName ? { email, firstName } : { email }),
+  });
+  return parseJsonOrThrow<SendEmailOtpResponse>(res);
+}
+
+export async function verifySettingsPinOtp(
+  sessionToken: string,
+  payload: {
+    email: string;
+    otp: string;
+    recoverySalt?: string;
+    middleName?: string;
+    department?: string;
+  }
+): Promise<VerifySettingsPinOtpResponse> {
+  const res = await fetch('/api/settings/pin-otp/verify', {
+    method: 'POST',
+    headers: studentAuthHeaders(sessionToken),
+    body: JSON.stringify(payload),
+  });
+  return parseJsonOrThrow<VerifySettingsPinOtpResponse>(res);
+}
+
 export function formatRoomCode(code: string): string {
   return code.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
 }
@@ -162,6 +240,7 @@ export async function checkZprnAccountStatus(zprn: string): Promise<{
   banned: boolean;
   banReason: string | null;
   exists: boolean;
+  registryLoaded?: boolean;
   student: StudentRecord | null;
 }> {
   const res = await fetch(`/api/auth/check-status?zprn=${encodeURIComponent(zprn)}`);
@@ -183,6 +262,12 @@ export async function submitProfileChangeRequest(payload: {
   department: string;
   year: string;
   reason?: string;
+  currentName?: string;
+  currentFirstName?: string;
+  currentMiddleName?: string;
+  currentSurname?: string;
+  currentDepartment?: string;
+  currentYear?: string;
 }): Promise<{ ok: boolean; request: ProfileChangeRequestItem }> {
   const res = await fetch('/api/profile-requests', {
     method: 'POST',
@@ -411,5 +496,56 @@ export async function adminDeleteProfileRequestApi(
   return parseJsonOrThrow(res);
 }
 
+export async function adminFetchSettings(token: string): Promise<AdminSettingsData> {
+  const res = await fetch('/api/admin/settings', {
+    headers: adminHeaders(token),
+  });
+  return parseJsonOrThrow<AdminSettingsData>(res);
+}
 
+export async function adminChangePassword(
+  token: string,
+  payload: { currentPassword: string; newPassword: string }
+): Promise<{ ok: boolean; passwordUpdatedAt: number }> {
+  const res = await fetch('/api/admin/settings/password', {
+    method: 'POST',
+    headers: adminHeaders(token, true),
+    body: JSON.stringify(payload),
+  });
+  return parseJsonOrThrow(res);
+}
 
+export async function adminSendEmailOtp(
+  token: string,
+  newEmail: string
+): Promise<{ ok: boolean; maskedEmail: string; expiresInSec: number }> {
+  const res = await fetch('/api/admin/settings/email/send-otp', {
+    method: 'POST',
+    headers: adminHeaders(token, true),
+    body: JSON.stringify({ newEmail }),
+  });
+  return parseJsonOrThrow(res);
+}
+
+export async function adminVerifyEmailOtp(
+  token: string,
+  payload: { newEmail: string; otp: string }
+): Promise<{ ok: boolean; adminEmail: string; emailUpdatedAt: number }> {
+  const res = await fetch('/api/admin/settings/email/verify-otp', {
+    method: 'POST',
+    headers: adminHeaders(token, true),
+    body: JSON.stringify(payload),
+  });
+  return parseJsonOrThrow(res);
+}
+
+export async function adminLoadBundledStudentsExcel(token: string): Promise<{
+  fileName: string;
+  rowCount: number;
+  rows: Array<Record<string, unknown>>;
+}> {
+  const res = await fetch('/api/admin/registry/bundled-excel', {
+    headers: adminHeaders(token),
+  });
+  return parseJsonOrThrow(res);
+}
