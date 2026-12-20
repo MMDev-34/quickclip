@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react';
-import * as XLSX from 'xlsx';
+import readXlsxFile from 'read-excel-file/browser';
+import writeXlsxFile from 'write-excel-file/browser';
 import type { QueryDocumentSnapshot } from 'firebase/firestore';
 import {
   CheckCircle2,
@@ -322,6 +323,64 @@ export function AdminRegistryTab({
     }
   }
 
+  function gridToObjects(grid: unknown[][]): Array<Record<string, unknown>> {
+    if (grid.length === 0) return [];
+    const headers = grid[0].map((h) => (h == null ? '' : String(h).trim()));
+    const forbidden = new Set(['__proto__', 'constructor', 'prototype']);
+    const result: Array<Record<string, unknown>> = [];
+    for (let r = 1; r < grid.length; r += 1) {
+      const row = grid[r];
+      const obj: Record<string, unknown> = {};
+      let hasValue = false;
+      for (let c = 0; c < headers.length; c += 1) {
+        const key = headers[c];
+        if (!key || forbidden.has(key)) continue;
+        const val = row[c] ?? '';
+        if (val !== '') hasValue = true;
+        obj[key] = val instanceof Date ? val.toISOString() : val;
+      }
+      if (hasValue) result.push(obj);
+    }
+    return result;
+  }
+
+  function parseCsvText(text: string): string[][] {
+    const rows: string[][] = [];
+    let row: string[] = [];
+    let cell = '';
+    let inQuotes = false;
+    const clean = text.replace(/^\uFEFF/, '');
+    for (let i = 0; i < clean.length; i += 1) {
+      const ch = clean[i];
+      if (inQuotes) {
+        if (ch === '"' && clean[i + 1] === '"') {
+          cell += '"';
+          i += 1;
+        } else if (ch === '"') {
+          inQuotes = false;
+        } else {
+          cell += ch;
+        }
+      } else if (ch === '"') {
+        inQuotes = true;
+      } else if (ch === ',') {
+        row.push(cell);
+        cell = '';
+      } else if (ch === '\r' || ch === '\n') {
+        if (ch === '\r' && clean[i + 1] === '\n') i += 1;
+        row.push(cell);
+        if (row.some((v) => v.trim().length > 0)) rows.push(row);
+        row = [];
+        cell = '';
+      } else {
+        cell += ch;
+      }
+    }
+    row.push(cell);
+    if (row.some((v) => v.trim().length > 0)) rows.push(row);
+    return rows;
+  }
+
   async function processFile(file: File) {
     setParsing(true);
     setParsedBatch(null);
@@ -334,23 +393,28 @@ export function AdminRegistryTab({
           throw new Error('JSON file must contain an array of student objects.');
         }
         setParsedBatch(parseRowsToBatch(file.name, json as Array<Record<string, unknown>>));
-      } else if (lower.endsWith('.xlsx') || lower.endsWith('.xls') || lower.endsWith('.csv')) {
-        const buf = await file.arrayBuffer();
-        const workbook = XLSX.read(buf, { type: 'array' });
-        const firstSheetName = workbook.SheetNames[0];
-        if (!firstSheetName) {
-          throw new Error('The uploaded spreadsheet has no sheets.');
+      } else if (lower.endsWith('.xlsx')) {
+        const sheets = await readXlsxFile(file);
+        const firstSheet = sheets[0];
+        if (!firstSheet || firstSheet.data.length === 0) {
+          throw new Error('No student rows were found in the first sheet.');
         }
-        const sheet = workbook.Sheets[firstSheetName];
-        const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, {
-          defval: '',
-        });
+        const rows = gridToObjects(firstSheet.data as unknown[][]);
         if (rows.length === 0) {
           throw new Error('No student rows were found in the first sheet.');
         }
         setParsedBatch(parseRowsToBatch(file.name, rows));
+      } else if (lower.endsWith('.csv')) {
+        const text = await file.text();
+        const rows = gridToObjects(parseCsvText(text));
+        if (rows.length === 0) {
+          throw new Error('No student rows were found in the CSV file.');
+        }
+        setParsedBatch(parseRowsToBatch(file.name, rows));
+      } else if (lower.endsWith('.xls')) {
+        throw new Error('Legacy .xls format is not supported for security reasons. Please save the file as .xlsx or .csv and upload again.');
       } else {
-        throw new Error('Unsupported file format. Please upload .xlsx, .xls, .csv, or .json.');
+        throw new Error('Unsupported file format. Please upload .xlsx, .csv, or .json.');
       }
     } catch (err) {
       onBanner('err', err instanceof Error ? err.message : 'Could not parse uploaded file.');
@@ -408,44 +472,57 @@ export function AdminRegistryTab({
   }
 
   function handleDownloadTemplate() {
-    const sample = [
-      {
-        ZPRN: '124BT10001',
-        'First Name': 'Aarav',
-        'Middle Name': 'Rajesh',
-        Surname: 'Patil',
-        Department: 'COMPUTER',
-        Year: '2nd Year (S.Y. B.Tech)',
-      },
-      {
-        ZPRN: '124BT10002',
-        'First Name': 'Meera',
-        'Middle Name': '',
-        Surname: 'Kulkarni',
-        Department: 'IT',
-        Year: '3rd Year (T.Y. B.Tech)',
-      },
+    const sheetData = [
+      [
+        { value: 'ZPRN', fontWeight: 'bold' as const },
+        { value: 'First Name', fontWeight: 'bold' as const },
+        { value: 'Middle Name', fontWeight: 'bold' as const },
+        { value: 'Surname', fontWeight: 'bold' as const },
+        { value: 'Department', fontWeight: 'bold' as const },
+        { value: 'Year', fontWeight: 'bold' as const },
+      ],
+      [
+        { value: '124BT10001' },
+        { value: 'Aarav' },
+        { value: 'Rajesh' },
+        { value: 'Patil' },
+        { value: 'COMPUTER' },
+        { value: '2nd Year (S.Y. B.Tech)' },
+      ],
+      [
+        { value: '124BT10002' },
+        { value: 'Meera' },
+        { value: '' },
+        { value: 'Kulkarni' },
+        { value: 'IT' },
+        { value: '3rd Year (T.Y. B.Tech)' },
+      ],
     ];
-    const ws = XLSX.utils.json_to_sheet(sample);
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'Students');
-    XLSX.writeFile(wb, 'quickclip-students-template.xlsx');
+    void writeXlsxFile(sheetData, { sheet: 'Students' }).toFile('quickclip-students-template.xlsx');
   }
 
   function handleExportLoadedExcel() {
-    const rows = items.map((s) => ({
-      ZPRN: s.zprn,
-      'First Name': s.firstName,
-      'Middle Name': s.middleName,
-      Surname: s.surname,
-      'Full Name': s.fullName,
-      Department: s.department,
-      Year: s.year,
-    }));
-    const ws = XLSX.utils.json_to_sheet(rows);
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'Registry');
-    XLSX.writeFile(wb, 'quickclip-student-registry.xlsx');
+    const sheetData = [
+      [
+        { value: 'ZPRN', fontWeight: 'bold' as const },
+        { value: 'First Name', fontWeight: 'bold' as const },
+        { value: 'Middle Name', fontWeight: 'bold' as const },
+        { value: 'Surname', fontWeight: 'bold' as const },
+        { value: 'Full Name', fontWeight: 'bold' as const },
+        { value: 'Department', fontWeight: 'bold' as const },
+        { value: 'Year', fontWeight: 'bold' as const },
+      ],
+      ...items.map((s) => [
+        { value: s.zprn },
+        { value: s.firstName },
+        { value: s.middleName },
+        { value: s.surname },
+        { value: s.fullName },
+        { value: s.department },
+        { value: s.year },
+      ]),
+    ];
+    void writeXlsxFile(sheetData, { sheet: 'Registry' }).toFile('quickclip-student-registry.xlsx');
   }
 
   function openAddDialog() {
@@ -547,7 +624,7 @@ export function AdminRegistryTab({
         <CardHeader>
           <CardTitle>Bulk upload students (Excel)</CardTitle>
           <CardDescription>
-            Upload an Excel file (.xlsx or .xls), CSV, or JSON roster. Existing ZPRNs are updated cleanly in batches of 400.
+            Upload an Excel file (.xlsx), CSV, or JSON roster. Existing ZPRNs are updated cleanly in batches of 400.
           </CardDescription>
           <CardAction>
             <div className="flex flex-wrap items-center gap-2">
@@ -598,7 +675,7 @@ export function AdminRegistryTab({
             <input
               ref={fileInputRef}
               type="file"
-              accept=".xlsx,.xls,.csv,.json"
+              accept=".xlsx,.csv,.json"
               className="hidden"
               onChange={(e) => {
                 const file = e.target.files?.[0];
@@ -617,7 +694,7 @@ export function AdminRegistryTab({
                   : 'Drop your Excel file here or click to browse'}
               </p>
               <p className="text-xs text-muted-foreground">
-                Columns: ZPRN, First Name, Middle Name, Surname, Department, Year (.xlsx, .xls, .csv, .json)
+                Columns: ZPRN, First Name, Middle Name, Surname, Department, Year (.xlsx, .csv, .json)
               </p>
             </div>
           </div>

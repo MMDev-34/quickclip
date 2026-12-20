@@ -1,7 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Check, Pencil, ShieldCheck, X } from 'lucide-react';
+import { auth } from '../firebase';
 import { getStudentFullName } from '../lib/nameFormat';
+import { reportClientError } from '../services/errorReporter';
+import { saveUserPreferences } from '../services/firestoreRooms';
 import {
+  AVATAR_CHANGE_EVENT,
   ILLUSTRATED_AVATARS,
   IllustratedAvatar,
   loadSavedAvatarId,
@@ -124,7 +128,18 @@ export function StudentIdCard({ student, emailLinked }: StudentIdCardProps) {
   const [activeTab, setActiveTab] = useState<'all' | AvatarCategory>('all');
 
   useEffect(() => {
-    setAvatarId(loadSavedAvatarId(student.zprn));
+    const normalized = student.zprn.trim().toUpperCase();
+    setAvatarId(loadSavedAvatarId(normalized));
+
+    function handleAvatarChange(event: Event) {
+      const detail = (event as CustomEvent<{ zprn?: string; avatarId?: string }>).detail;
+      if (!detail || detail.zprn === normalized) {
+        setAvatarId(detail?.avatarId ?? loadSavedAvatarId(normalized));
+      }
+    }
+
+    window.addEventListener(AVATAR_CHANGE_EVENT, handleAvatarChange);
+    return () => window.removeEventListener(AVATAR_CHANGE_EVENT, handleAvatarChange);
   }, [student.zprn]);
 
   useEffect(() => {
@@ -142,6 +157,17 @@ export function StudentIdCard({ student, emailLinked }: StudentIdCardProps) {
     setAvatarId(nextId);
     saveAvatarId(student.zprn, nextId);
     setPickerOpen(false);
+
+    const activeUid = auth.currentUser?.uid;
+    if (activeUid) {
+      void saveUserPreferences(activeUid, student.zprn, { avatarId: nextId }).catch((err) => {
+        void reportClientError({
+          error: err,
+          context: 'Save avatar preference',
+          source: 'firestore',
+        });
+      });
+    }
   }
 
   const visibleAvatars =

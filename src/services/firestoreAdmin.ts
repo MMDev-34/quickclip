@@ -2,6 +2,7 @@ import {
   Timestamp,
   collection,
   deleteDoc,
+  deleteField,
   doc,
   documentId,
   getCountFromServer,
@@ -14,15 +15,29 @@ import {
   setDoc,
   startAfter,
   updateDoc,
+  where,
   writeBatch,
   type QueryDocumentSnapshot,
 } from 'firebase/firestore';
 import { GoogleAuthProvider, signInWithPopup } from 'firebase/auth';
 import { OperationType, auth, db, ensureAnonymousSession, handleFirestoreError } from '../firebase';
 import type {
+  AccountEventItem,
+  AccountEventType,
+  AdminBanRecord,
+  AdminDailyMetric,
+  AdminOverviewData,
   AdminRegisteredAccount,
+  ClientErrorItem,
+  ClientErrorSource,
+  ClientErrorStatus,
   FeedbackCategory,
-  RoomPublicSummary,
+  FeedbackItem,
+  FeedbackStatus,
+  ProfileChangeRequestItem,
+  ProfileChangeStatus,
+  RoomLogEntry,
+  SiteVisitItem,
   StudentRegistryEntry,
 } from '../types';
 
@@ -85,7 +100,7 @@ export async function signInFirebaseAdminWithGoogle(expectedEmail?: string): Pro
   return { email, uid: cred.user.uid };
 }
 
-export async function mirrorFeedbackToFirestore(payload: {
+export async function submitFeedbackToFirestore(payload: {
   id?: string;
   zprn?: string;
   senderName: string;
@@ -94,47 +109,104 @@ export async function mirrorFeedbackToFirestore(payload: {
   message: string;
   rating: number;
   page: string;
-}): Promise<void> {
+}): Promise<FeedbackItem> {
+  const user = await ensureAnonymousSession();
+  const id = payload.id && /^[a-zA-Z0-9_-]{8,64}$/.test(payload.id) ? payload.id : makeDocId('fb');
+  const zprn = (payload.zprn ?? '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 20);
+  const senderName = payload.senderName.trim().slice(0, 80) || 'Visitor';
+  const senderEmail = (payload.senderEmail ?? '').trim().slice(0, 120);
+  const message = payload.message.trim().slice(0, 2000);
+  const rating = Math.min(5, Math.max(1, Math.round(payload.rating)));
+  const page = payload.page.trim().slice(0, 120) || '/';
+  const path = `feedback/${id}`;
+  const now = Date.now();
   try {
-    const user = await ensureAnonymousSession();
-    const id = payload.id && /^[a-zA-Z0-9_-]{8,64}$/.test(payload.id) ? payload.id : makeDocId('fb');
     await setDoc(doc(db, 'feedback', id), {
       id,
       uid: user.uid,
-      zprn: (payload.zprn ?? '').trim().toUpperCase().slice(0, 20),
-      senderName: payload.senderName.trim().slice(0, 80) || 'Visitor',
-      senderEmail: (payload.senderEmail ?? '').trim().slice(0, 120),
+      ...(zprn ? { zprn } : {}),
+      senderName,
+      ...(senderEmail ? { senderEmail } : {}),
       category: payload.category,
-      message: payload.message.trim().slice(0, 2000),
-      rating: Math.min(5, Math.max(1, Math.round(payload.rating))),
+      message,
+      rating,
       status: 'new',
-      page: payload.page.trim().slice(0, 120) || '/',
+      page,
       createdAt: serverTimestamp(),
     });
-  } catch {
-    // Server store already persisted feedback cleanly; ignore offline/rules edge cases
+    return {
+      id,
+      zprn,
+      senderName,
+      senderEmail,
+      category: payload.category,
+      message,
+      rating,
+      page,
+      status: 'new',
+      adminNote: '',
+      createdAt: now,
+      updatedAt: now,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
   }
 }
 
-export async function mirrorVisitToFirestore(payload: {
+export async function recordSiteVisitInFirestore(payload: {
+  visitorId?: string;
   path: string;
   device: 'desktop' | 'mobile';
+  referrerType?: 'direct' | 'invite';
   zprn?: string;
 }): Promise<void> {
   try {
-    const user = auth.currentUser;
-    if (!user) return;
+    const user = await ensureAnonymousSession();
     const id = makeDocId('vis');
+    const rawPath = payload.path.replace(/[\r\n\t]/g, '').trim().slice(0, 120) || '/';
+    const cleanPath = rawPath.startsWith('/') ? rawPath : `/${rawPath}`;
+    const cleanZprn = (payload.zprn ?? '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 20);
+    const cleanVisitorId = (payload.visitorId ?? '').replace(/[\r\n\t]/g, '').trim().slice(0, 80);
     await setDoc(doc(db, 'siteVisits', id), {
       id,
       uid: user.uid,
-      zprn: (payload.zprn ?? '').trim().toUpperCase().slice(0, 20),
-      path: payload.path.trim().slice(0, 120) || '/',
-      device: payload.device,
+      ...(cleanVisitorId ? { visitorId: cleanVisitorId } : {}),
+      ...(cleanZprn ? { zprn: cleanZprn } : {}),
+      path: cleanPath,
+      device: payload.device === 'mobile' ? 'mobile' : 'desktop',
+      referrerType: payload.referrerType === 'invite' ? 'invite' : 'direct',
       createdAt: serverTimestamp(),
     });
   } catch {
-    // Best-effort Firestore mirror alongside Express store
+    // Non-blocking analytics write
+  }
+}
+
+export async function recordAccountEventInFirestore(payload: {
+  eventType: AccountEventType;
+  zprn?: string;
+  studentName?: string;
+  detail: string;
+  actor: 'admin' | 'student' | 'system';
+}): Promise<void> {
+  try {
+    const user = auth.currentUser ?? (await ensureAnonymousSession());
+    const id = makeDocId('evt');
+    const cleanZprn = (payload.zprn ?? '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 20);
+    const cleanName = (payload.studentName ?? '').trim().slice(0, 80);
+    const cleanDetail = payload.detail.trim().slice(0, 200) || payload.eventType;
+    await setDoc(doc(db, 'accountEvents', id), {
+      id,
+      actorUid: user.uid,
+      ...(cleanZprn ? { zprn: cleanZprn } : {}),
+      ...(cleanName ? { studentName: cleanName } : {}),
+      eventType: payload.eventType,
+      detail: cleanDetail,
+      actor: payload.actor,
+      createdAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-blocking audit log write
   }
 }
 
@@ -176,64 +248,254 @@ export async function checkFirestoreBanned(zprn: string): Promise<string | null>
   }
 }
 
-export async function fetchAllRoomsForAdmin(): Promise<RoomPublicSummary[]> {
+async function deleteRoomSubcollectionAdmin(roomCode: string, subName: string): Promise<void> {
+  for (let pass = 0; pass < 10; pass++) {
+    const snap = await getDocs(query(collection(db, 'rooms', roomCode, subName), limit(200)));
+    if (snap.empty) return;
+    const batch = writeBatch(db);
+    snap.docs.forEach((d) => batch.delete(d.ref));
+    await batch.commit();
+    if (snap.size < 200) return;
+  }
+}
+
+async function purgeRoomWithSubcollectionsAdmin(roomCode: string): Promise<void> {
+  await Promise.all([
+    deleteRoomSubcollectionAdmin(roomCode, 'clips').catch(() => undefined),
+    deleteRoomSubcollectionAdmin(roomCode, 'activities').catch(() => undefined),
+    deleteRoomSubcollectionAdmin(roomCode, 'banned').catch(() => undefined),
+    deleteRoomSubcollectionAdmin(roomCode, 'participants').catch(() => undefined),
+    deleteDoc(doc(db, 'rooms', roomCode, 'board', 'main')).catch(() => undefined),
+    deleteDoc(doc(db, 'rooms', roomCode, 'private', 'security')).catch(() => undefined),
+  ]);
+  await deleteDoc(doc(db, 'rooms', roomCode)).catch(() => undefined);
+}
+
+function normalizeRoomLogDoc(code: string, data: Record<string, unknown>, now: number): RoomLogEntry {
+  const createdAt = toMillis(data.createdAt, now);
+  const expiresAt = toMillis(data.expiresAt, createdAt);
+  const hasExpiredAt = data.expiredAt !== undefined && data.expiredAt !== null;
+  const expiredAt = hasExpiredAt ? toMillis(data.expiredAt, expiresAt) : null;
+  const isExpired = data.status === 'expired' || expiresAt <= now;
+  return {
+    code: String(data.code || code),
+    name: String(data.name || 'Clipboard Room'),
+    creatorUid: String(data.creatorUid || ''),
+    creatorZprn: String(data.creatorZprn || ''),
+    creatorName: String(data.creatorName || ''),
+    status: isExpired ? 'expired' : 'active',
+    createdAt,
+    expiresAt,
+    expiredAt: isExpired ? (expiredAt ?? Math.min(expiresAt, now)) : null,
+  };
+}
+
+export async function fetchRoomLogsForAdmin(): Promise<RoomLogEntry[]> {
   if (!isFirebaseGoogleAdmin()) return [];
-  const path = 'rooms';
+  const path = 'roomLogs';
   try {
-    const snap = await getDocs(
-      query(collection(db, path), orderBy('lastActivityAt', 'desc'), limit(50))
-    );
     const now = Date.now();
-    return snap.docs.map((d) => {
-      const data = d.data();
-      const expiresAt = toMillis(data.expiresAt, 0);
-      const expired = data.status === 'expired' || expiresAt <= now;
-      return {
-        code: String(data.code || d.id),
-        name: String(data.name || 'Clipboard Room'),
-        creatorUid: String(data.creatorUid || ''),
-        creatorZprn: String(data.creatorZprn || ''),
-        creatorName: String(data.creatorName || ''),
-        status: expired ? 'expired' : 'active',
-        hasPassword: Boolean(data.hasPassword),
-        isLocked: Boolean(data.isLocked),
-        expiresAt,
-      };
-    });
+    const [logsSnap, roomsSnap] = await Promise.all([
+      getDocs(query(collection(db, 'roomLogs'), orderBy('createdAt', 'desc'), limit(100))),
+      getDocs(query(collection(db, 'rooms'), limit(50))),
+    ]);
+
+    const logMap = new Map<string, RoomLogEntry>();
+    const staleActiveLogCodes: Array<{ code: string; expiresAt: number }> = [];
+
+    for (const d of logsSnap.docs) {
+      const raw = d.data() as Record<string, unknown>;
+      const entry = normalizeRoomLogDoc(d.id, raw, now);
+      logMap.set(entry.code, entry);
+      if (raw.status === 'active' && entry.expiresAt <= now) {
+        staleActiveLogCodes.push({ code: entry.code, expiresAt: entry.expiresAt });
+      }
+    }
+
+    const cleanupTasks: Promise<unknown>[] = [];
+
+    for (const item of staleActiveLogCodes) {
+      cleanupTasks.push(
+        updateDoc(doc(db, 'roomLogs', item.code), {
+          status: 'expired',
+          expiredAt: Timestamp.fromMillis(Math.min(item.expiresAt, now)),
+        }).catch(() => undefined)
+      );
+    }
+
+    for (const d of roomsSnap.docs) {
+      const data = d.data() as Record<string, unknown>;
+      const code = String(data.code || d.id);
+      const createdAtMs = toMillis(data.createdAt, now);
+      const expiresAtMs = toMillis(data.expiresAt, now);
+      const lastActivityMs = toMillis(data.lastActivityAt, Math.min(expiresAtMs, now));
+      const isExpired = data.status === 'expired' || expiresAtMs <= now;
+      const existingLog = logMap.get(code);
+
+      const safeCreatorUid = String(data.creatorUid || 'legacy');
+      const safeCreatorZprn = String(data.creatorZprn || '000000').toUpperCase();
+      const safeCreatorNameRaw = String(data.creatorName || 'Student');
+      const safeCreatorName = safeCreatorNameRaw.length >= 2 ? safeCreatorNameRaw : 'Student';
+      const safeName = String(data.name || 'Clipboard Room').slice(0, 60) || 'Clipboard Room';
+
+      if (isExpired) {
+        const expiredAtMs = existingLog?.expiredAt ?? Math.min(lastActivityMs || expiresAtMs, now);
+        logMap.set(code, {
+          code,
+          name: existingLog?.name || safeName,
+          creatorUid: existingLog?.creatorUid || safeCreatorUid,
+          creatorZprn: existingLog?.creatorZprn || safeCreatorZprn,
+          creatorName: existingLog?.creatorName || safeCreatorName,
+          status: 'expired',
+          createdAt: existingLog?.createdAt ?? createdAtMs,
+          expiresAt: existingLog?.expiresAt ?? expiresAtMs,
+          expiredAt: expiredAtMs,
+        });
+
+        cleanupTasks.push(
+          (async () => {
+            if (existingLog) {
+              await updateDoc(doc(db, 'roomLogs', code), {
+                status: 'expired',
+                expiredAt: Timestamp.fromMillis(expiredAtMs),
+              }).catch(() => undefined);
+            } else {
+              await setDoc(doc(db, 'roomLogs', code), {
+                code,
+                name: safeName,
+                creatorUid: safeCreatorUid,
+                creatorZprn: safeCreatorZprn,
+                creatorName: safeCreatorName,
+                status: 'expired',
+                createdAt: Timestamp.fromMillis(createdAtMs),
+                expiresAt: Timestamp.fromMillis(expiresAtMs),
+                expiredAt: Timestamp.fromMillis(expiredAtMs),
+              }).catch(() => undefined);
+            }
+            await purgeRoomWithSubcollectionsAdmin(code);
+          })()
+        );
+      } else {
+        if (!existingLog) {
+          logMap.set(code, {
+            code,
+            name: safeName,
+            creatorUid: safeCreatorUid,
+            creatorZprn: safeCreatorZprn,
+            creatorName: safeCreatorName,
+            status: 'active',
+            createdAt: createdAtMs,
+            expiresAt: expiresAtMs,
+            expiredAt: null,
+          });
+          cleanupTasks.push(
+            setDoc(doc(db, 'roomLogs', code), {
+              code,
+              name: safeName,
+              creatorUid: safeCreatorUid,
+              creatorZprn: safeCreatorZprn,
+              creatorName: safeCreatorName,
+              status: 'active',
+              createdAt: Timestamp.fromMillis(createdAtMs),
+              expiresAt: Timestamp.fromMillis(expiresAtMs),
+            }).catch(() => undefined)
+          );
+        } else {
+          // Keep live status in sync if timer was extended
+          logMap.set(code, {
+            ...existingLog,
+            status: 'active',
+            expiresAt: expiresAtMs,
+            expiredAt: null,
+          });
+        }
+      }
+    }
+
+    if (cleanupTasks.length > 0) {
+      await Promise.all(cleanupTasks);
+    }
+
+    return Array.from(logMap.values()).sort((a, b) => b.createdAt - a.createdAt);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, path);
   }
 }
 
-export async function adminExpireRoomInFirestore(roomCode: string): Promise<void> {
+export async function adminExpireRoomInFirestore(
+  roomCode: string,
+  fallback?: RoomLogEntry
+): Promise<void> {
   if (!isFirebaseGoogleAdmin()) {
     throw new Error('Connect admin Google account to moderate live Firestore rooms.');
   }
-  const path = `rooms/${roomCode}`;
+  const logPath = `roomLogs/${roomCode}`;
   try {
-    await updateDoc(doc(db, 'rooms', roomCode), {
-      status: 'expired',
-      expiresAt: Timestamp.fromMillis(Date.now() - 1000),
-      lastActivityAt: serverTimestamp(),
-    });
+    const [logSnap, roomSnap] = await Promise.all([
+      getDoc(doc(db, 'roomLogs', roomCode)),
+      getDoc(doc(db, 'rooms', roomCode)),
+    ]);
+
+    if (logSnap.exists()) {
+      await updateDoc(doc(db, 'roomLogs', roomCode), {
+        status: 'expired',
+        expiredAt: serverTimestamp(),
+      });
+    } else {
+      const now = Date.now();
+      const source = roomSnap.exists() ? (roomSnap.data() as Record<string, unknown>) : null;
+      const createdAtMs = source
+        ? toMillis(source.createdAt, fallback?.createdAt ?? now)
+        : (fallback?.createdAt ?? now);
+      const expiresAtMs = source
+        ? toMillis(source.expiresAt, fallback?.expiresAt ?? now)
+        : (fallback?.expiresAt ?? now);
+      const creatorNameRaw = String(source?.creatorName || fallback?.creatorName || 'Student');
+      await setDoc(doc(db, 'roomLogs', roomCode), {
+        code: roomCode,
+        name: String(source?.name || fallback?.name || 'Clipboard Room').slice(0, 60) || 'Clipboard Room',
+        creatorUid: String(source?.creatorUid || fallback?.creatorUid || 'legacy'),
+        creatorZprn: String(source?.creatorZprn || fallback?.creatorZprn || '000000').toUpperCase(),
+        creatorName: creatorNameRaw.length >= 2 ? creatorNameRaw : 'Student',
+        status: 'expired',
+        createdAt: Timestamp.fromMillis(createdAtMs),
+        expiresAt: Timestamp.fromMillis(expiresAtMs),
+        expiredAt: serverTimestamp(),
+      });
+    }
+
+    await purgeRoomWithSubcollectionsAdmin(roomCode);
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+    handleFirestoreError(error, OperationType.WRITE, logPath);
   }
 }
 
-export async function adminDeleteRoomInFirestore(roomCode: string): Promise<void> {
-  if (!isFirebaseGoogleAdmin()) {
-    throw new Error('Connect admin Google account to delete Firestore rooms.');
-  }
-  const path = `rooms/${roomCode}`;
-  try {
-    await deleteDoc(doc(db, 'rooms', roomCode));
-  } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
-  }
+function mapProfileChangeDoc(id: string, d: Record<string, unknown>): ProfileChangeRequestItem {
+  const createdAt = toMillis(d.createdAt, Date.now());
+  const updatedAt = d.updatedAt ? toMillis(d.updatedAt, createdAt) : createdAt;
+  const rawStatus = String(d.status || 'pending');
+  const status: ProfileChangeStatus =
+    rawStatus === 'approved' || rawStatus === 'rejected' ? rawStatus : 'pending';
+  return {
+    id: String(d.id || id),
+    zprn: String(d.zprn || ''),
+    currentName: String(d.currentName || ''),
+    currentDepartment: String(d.currentDepartment || ''),
+    currentYear: String(d.currentYear || ''),
+    requestedFirstName: String(d.requestedFirstName || ''),
+    requestedMiddleName: String(d.requestedMiddleName || ''),
+    requestedSurname: String(d.requestedSurname || ''),
+    requestedDepartment: String(d.requestedDepartment || ''),
+    requestedYear: String(d.requestedYear || ''),
+    reason: String(d.reason || ''),
+    status,
+    adminNote: String(d.adminNote || ''),
+    createdAt,
+    updatedAt,
+  };
 }
 
-export async function mirrorProfileChangeRequestToFirestore(payload: {
+export async function submitProfileChangeRequestToFirestore(payload: {
   id?: string;
   zprn: string;
   currentName: string;
@@ -245,28 +507,78 @@ export async function mirrorProfileChangeRequestToFirestore(payload: {
   requestedDepartment: string;
   requestedYear: string;
   reason?: string;
-}): Promise<void> {
+}): Promise<ProfileChangeRequestItem> {
+  const user = await ensureAnonymousSession();
+  const id = payload.id && /^[a-zA-Z0-9_-]{8,64}$/.test(payload.id) ? payload.id : makeDocId('req');
+  const zprn = payload.zprn.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 20);
+  const currentName = payload.currentName.trim().slice(0, 80) || 'Student';
+  const currentDepartment = payload.currentDepartment.trim().slice(0, 80) || 'Student';
+  const currentYear = payload.currentYear.trim().slice(0, 40) || 'Student';
+  const requestedFirstName = payload.requestedFirstName.trim().slice(0, 40);
+  const requestedMiddleName = (payload.requestedMiddleName ?? '').trim().slice(0, 40);
+  const requestedSurname = payload.requestedSurname.trim().slice(0, 40);
+  const requestedDepartment = payload.requestedDepartment.trim().slice(0, 80);
+  const requestedYear = payload.requestedYear.trim().slice(0, 40);
+  const reason = (payload.reason ?? '').trim().slice(0, 400);
+  const path = `profileChangeRequests/${id}`;
+  const now = Date.now();
   try {
-    const user = await ensureAnonymousSession();
-    const id = payload.id && /^[a-zA-Z0-9_-]{8,64}$/.test(payload.id) ? payload.id : makeDocId('req');
     await setDoc(doc(db, 'profileChangeRequests', id), {
       id,
       uid: user.uid,
-      zprn: payload.zprn.trim().toUpperCase().slice(0, 20),
-      currentName: payload.currentName.trim().slice(0, 80) || 'Student',
-      currentDepartment: payload.currentDepartment.trim().slice(0, 80) || 'Student',
-      currentYear: payload.currentYear.trim().slice(0, 40) || 'Student',
-      requestedFirstName: payload.requestedFirstName.trim().slice(0, 40),
-      requestedMiddleName: (payload.requestedMiddleName ?? '').trim().slice(0, 40),
-      requestedSurname: payload.requestedSurname.trim().slice(0, 40),
-      requestedDepartment: payload.requestedDepartment.trim().slice(0, 80),
-      requestedYear: payload.requestedYear.trim().slice(0, 40),
-      reason: (payload.reason ?? '').trim().slice(0, 400),
+      zprn,
+      currentName,
+      currentDepartment,
+      currentYear,
+      requestedFirstName,
+      requestedMiddleName,
+      requestedSurname,
+      requestedDepartment,
+      requestedYear,
+      reason,
       status: 'pending',
       createdAt: serverTimestamp(),
     });
-  } catch {
-    // Express store already persisted request cleanly
+    return {
+      id,
+      zprn,
+      currentName,
+      currentDepartment,
+      currentYear,
+      requestedFirstName,
+      requestedMiddleName,
+      requestedSurname,
+      requestedDepartment,
+      requestedYear,
+      reason,
+      status: 'pending',
+      adminNote: '',
+      createdAt: now,
+      updatedAt: now,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function fetchMyProfileChangeRequestsFromFirestore(
+  uid?: string
+): Promise<ProfileChangeRequestItem[]> {
+  try {
+    const activeUid = uid || auth.currentUser?.uid;
+    if (!activeUid) return [];
+    const snap = await getDocs(
+      query(
+        collection(db, 'profileChangeRequests'),
+        where('uid', '==', activeUid),
+        limit(50)
+      )
+    );
+    return snap.docs
+      .map((d) => mapProfileChangeDoc(d.id, d.data() as Record<string, unknown>))
+      .sort((a, b) => b.createdAt - a.createdAt);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'profileChangeRequests');
   }
 }
 export async function fetchRegisteredAccountsForAdmin(): Promise<AdminRegisteredAccount[]> {
@@ -699,4 +1011,383 @@ export async function batchUpsertRegistryStudents(
 
   return { written, failedBatches };
 }
+
+function toIsoDateKey(ts: number): string {
+  return new Date(ts).toISOString().slice(0, 10);
+}
+
+export async function fetchAdminOverviewFromFirestore(): Promise<AdminOverviewData> {
+  if (!isFirebaseGoogleAdmin()) {
+    throw new Error('Connect admin Google account to load Firestore logs and requests.');
+  }
+  const path = 'siteVisits';
+  try {
+    const [
+      visitCountSnap,
+      visitsSnap,
+      eventsSnap,
+      feedbackSnap,
+      requestsSnap,
+      bansSnap,
+      clientErrorsSnap,
+      registryCountSnap,
+      registrySampleSnap,
+    ] = await Promise.all([
+      getCountFromServer(collection(db, 'siteVisits')),
+      getDocs(query(collection(db, 'siteVisits'), orderBy('createdAt', 'desc'), limit(500))),
+      getDocs(query(collection(db, 'accountEvents'), orderBy('createdAt', 'desc'), limit(500))),
+      getDocs(query(collection(db, 'feedback'), orderBy('createdAt', 'desc'), limit(500))),
+      getDocs(
+        query(collection(db, 'profileChangeRequests'), orderBy('createdAt', 'desc'), limit(500))
+      ),
+      getDocs(query(collection(db, 'bannedStudents'), limit(500))),
+      getDocs(query(collection(db, 'clientErrors'), orderBy('createdAt', 'desc'), limit(250))),
+      getCountFromServer(collection(db, 'studentRegistry')),
+      getDocs(query(collection(db, 'studentRegistry'), limit(500))),
+    ]);
+
+    const now = Date.now();
+    const todayKey = toIsoDateKey(now);
+
+    const recentVisits: SiteVisitItem[] = visitsSnap.docs.map((d) => {
+      const data = d.data();
+      return {
+        id: String(data.id || d.id),
+        visitorId: String(data.visitorId || data.uid || d.id),
+        path: String(data.path || '/'),
+        device: data.device === 'mobile' ? 'mobile' : 'desktop',
+        referrerType: data.referrerType === 'invite' ? 'invite' : 'direct',
+        zprn: String(data.zprn || ''),
+        createdAt: toMillis(data.createdAt, now),
+      };
+    });
+
+    const uniqueVisitors = new Set(recentVisits.map((v) => v.visitorId)).size;
+    const todayVisits = recentVisits.filter((v) => toIsoDateKey(v.createdAt) === todayKey).length;
+
+    const accountEvents: AccountEventItem[] = eventsSnap.docs.map((d) => {
+      const data = d.data();
+      const rawActor = String(data.actor || 'system');
+      const actor: 'admin' | 'student' | 'system' =
+        rawActor === 'admin' || rawActor === 'student' ? rawActor : 'system';
+      return {
+        id: String(data.id || d.id),
+        eventType: String(data.eventType || 'student_login') as AccountEventType,
+        zprn: String(data.zprn || ''),
+        studentName: String(data.studentName || ''),
+        detail: String(data.detail || ''),
+        actor,
+        createdAt: toMillis(data.createdAt, now),
+      };
+    });
+
+    const addedSet = new Set<string>();
+    let addedCount = 0;
+    let deletedCount = 0;
+    let selfDeletedCount = 0;
+    let todayLogins = 0;
+    for (const ev of accountEvents) {
+      if (ev.eventType === 'student_login' && toIsoDateKey(ev.createdAt) === todayKey) {
+        todayLogins += 1;
+      } else if (ev.eventType === 'account_added') {
+        addedCount += 1;
+        if (ev.zprn) addedSet.add(ev.zprn);
+      } else if (ev.eventType === 'account_deleted' || ev.eventType === 'account_self_deleted') {
+        deletedCount += 1;
+        if (ev.eventType === 'account_self_deleted') selfDeletedCount += 1;
+      }
+    }
+
+    const dailyMap = new Map<string, AdminDailyMetric>();
+    for (let offset = 89; offset >= 0; offset -= 1) {
+      const dayTs = now - offset * 24 * 60 * 60 * 1000;
+      const key = toIsoDateKey(dayTs);
+      dailyMap.set(key, {
+        date: key,
+        visits: 0,
+        logins: 0,
+        added: 0,
+        deleted: 0,
+        desktop: 0,
+        mobile: 0,
+      });
+    }
+    for (const v of recentVisits) {
+      const bucket = dailyMap.get(toIsoDateKey(v.createdAt));
+      if (!bucket) continue;
+      bucket.visits += 1;
+      if (v.device === 'mobile') bucket.mobile = (bucket.mobile ?? 0) + 1;
+      else bucket.desktop = (bucket.desktop ?? 0) + 1;
+    }
+    for (const ev of accountEvents) {
+      const bucket = dailyMap.get(toIsoDateKey(ev.createdAt));
+      if (!bucket) continue;
+      if (ev.eventType === 'student_login') bucket.logins += 1;
+      else if (ev.eventType === 'account_added') bucket.added += 1;
+      else if (ev.eventType === 'account_deleted' || ev.eventType === 'account_self_deleted') {
+        bucket.deleted += 1;
+      }
+    }
+
+    const feedback: FeedbackItem[] = feedbackSnap.docs.map((d) => {
+      const data = d.data();
+      const createdAt = toMillis(data.createdAt, now);
+      const updatedAt = data.updatedAt ? toMillis(data.updatedAt, createdAt) : createdAt;
+      const rawStatus = String(data.status || 'new');
+      const status: FeedbackStatus =
+        rawStatus === 'reviewed' || rawStatus === 'resolved' ? rawStatus : 'new';
+      const rawCat = String(data.category || 'general');
+      const category: FeedbackCategory =
+        rawCat === 'bug' || rawCat === 'feature' || rawCat === 'ux' ? rawCat : 'general';
+      return {
+        id: String(data.id || d.id),
+        zprn: String(data.zprn || ''),
+        senderName: String(data.senderName || 'Visitor'),
+        senderEmail: String(data.senderEmail || ''),
+        category,
+        message: String(data.message || ''),
+        rating: Number(data.rating || 5),
+        page: String(data.page || '/'),
+        status,
+        adminNote: String(data.adminNote || ''),
+        createdAt,
+        updatedAt,
+      };
+    });
+
+    const profileRequests: ProfileChangeRequestItem[] = requestsSnap.docs.map((d) =>
+      mapProfileChangeDoc(d.id, d.data() as Record<string, unknown>)
+    );
+
+    const bans: AdminBanRecord[] = bansSnap.docs.map((d) => {
+      const data = d.data();
+      return {
+        zprn: String(data.zprn || d.id),
+        reason: String(data.reason || 'Suspended by administrator'),
+        bannedBy: String(data.bannedByEmail || ADMIN_GOOGLE_EMAIL),
+        bannedAt: toMillis(data.createdAt, now),
+      };
+    });
+
+    const clientErrors: ClientErrorItem[] = clientErrorsSnap.docs.map((d) => {
+      const data = d.data();
+      const rawSource = String(data.source || 'runtime');
+      const source: ClientErrorSource =
+        rawSource === 'boundary' ||
+        rawSource === 'promise' ||
+        rawSource === 'action' ||
+        rawSource === 'firestore'
+          ? rawSource
+          : 'runtime';
+      const status: ClientErrorStatus = data.status === 'resolved' ? 'resolved' : 'new';
+      const createdAt = toMillis(data.createdAt, now);
+      return {
+        id: String(data.id || d.id),
+        uid: String(data.uid || ''),
+        zprn: String(data.zprn || ''),
+        studentName: String(data.studentName || ''),
+        source,
+        message: String(data.message || 'Unknown error'),
+        stack: String(data.stack || ''),
+        context: String(data.context || ''),
+        path: String(data.path || '/'),
+        device: data.device === 'mobile' ? 'mobile' : 'desktop',
+        userAgent: String(data.userAgent || ''),
+        status,
+        createdAt,
+        resolvedAt: data.resolvedAt ? toMillis(data.resolvedAt, createdAt) : null,
+      };
+    });
+
+    const deptCounts = new Map<string, number>();
+    for (const d of registrySampleSnap.docs) {
+      const dept = String(d.data()?.department || 'Other').trim() || 'Other';
+      deptCounts.set(dept, (deptCounts.get(dept) ?? 0) + 1);
+    }
+    const departments = Array.from(deptCounts.entries())
+      .map(([department, count]) => ({ department, count }))
+      .sort((a, b) => b.count - a.count);
+
+    return {
+      summary: {
+        totalVisits: visitCountSnap.data().count,
+        uniqueVisitors,
+        todayVisits,
+        todayLogins,
+        addedCount,
+        deletedCount,
+        selfDeletedCount,
+        bannedCount: bans.length,
+        feedbackTotal: feedback.length,
+        feedbackOpen: feedback.filter((f) => f.status === 'new').length,
+        pendingProfileRequests: profileRequests.filter((r) => r.status === 'pending').length,
+        unresolvedErrors: clientErrors.filter((e) => e.status === 'new').length,
+      },
+      dailySeries: Array.from(dailyMap.values()),
+      addedZprns: Array.from(addedSet),
+      bans,
+      recentVisits,
+      accountEvents,
+      feedback,
+      profileRequests,
+      clientErrors,
+      registry: {
+        totalStudents: registryCountSnap.data().count,
+        departments,
+      },
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function adminUpdateFeedbackInFirestore(
+  id: string,
+  payload: { status?: FeedbackStatus; adminNote?: string }
+): Promise<void> {
+  if (!isFirebaseGoogleAdmin()) {
+    throw new Error('Connect admin Google account to update feedback.');
+  }
+  const path = `feedback/${id}`;
+  try {
+    const patch: Record<string, unknown> = { updatedAt: serverTimestamp() };
+    if (payload.status) patch.status = payload.status;
+    if (typeof payload.adminNote === 'string') {
+      patch.adminNote = payload.adminNote.trim().slice(0, 500);
+    }
+    await updateDoc(doc(db, 'feedback', id), patch);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function adminDeleteFeedbackInFirestore(id: string): Promise<void> {
+  if (!isFirebaseGoogleAdmin()) {
+    throw new Error('Connect admin Google account to delete feedback.');
+  }
+  const path = `feedback/${id}`;
+  try {
+    await deleteDoc(doc(db, 'feedback', id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function adminResolveProfileRequestInFirestore(
+  id: string,
+  payload: {
+    status: 'approved' | 'rejected';
+    adminNote?: string;
+    firstName?: string;
+    middleName?: string;
+    surname?: string;
+    department?: string;
+    year?: string;
+  }
+): Promise<void> {
+  if (!isFirebaseGoogleAdmin()) {
+    throw new Error('Connect admin Google account to resolve profile change requests.');
+  }
+  const path = `profileChangeRequests/${id}`;
+  try {
+    const patch: Record<string, unknown> = {
+      status: payload.status,
+      adminNote: (payload.adminNote ?? '').trim().slice(0, 400),
+      updatedAt: serverTimestamp(),
+    };
+    if (payload.status === 'approved') {
+      if (payload.firstName) patch.requestedFirstName = payload.firstName.trim().slice(0, 40);
+      if (typeof payload.middleName === 'string') {
+        patch.requestedMiddleName = payload.middleName.trim().slice(0, 40);
+      }
+      if (payload.surname) patch.requestedSurname = payload.surname.trim().slice(0, 40);
+      if (payload.department) patch.requestedDepartment = payload.department.trim().slice(0, 80);
+      if (payload.year) patch.requestedYear = payload.year.trim().slice(0, 40);
+    }
+    await updateDoc(doc(db, 'profileChangeRequests', id), patch);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function adminDeleteProfileRequestInFirestore(id: string): Promise<void> {
+  if (!isFirebaseGoogleAdmin()) {
+    throw new Error('Connect admin Google account to delete profile change requests.');
+  }
+  const path = `profileChangeRequests/${id}`;
+  try {
+    await deleteDoc(doc(db, 'profileChangeRequests', id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function adminClearSiteVisitsInFirestore(): Promise<void> {
+  if (!isFirebaseGoogleAdmin()) {
+    throw new Error('Connect admin Google account to clear site visits.');
+  }
+  const path = 'siteVisits';
+  try {
+    for (let pass = 0; pass < 10; pass += 1) {
+      const snap = await getDocs(query(collection(db, 'siteVisits'), limit(200)));
+      if (snap.empty) return;
+      const batch = writeBatch(db);
+      snap.docs.forEach((d) => batch.delete(d.ref));
+      await batch.commit();
+      if (snap.size < 200) return;
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function adminUpdateClientErrorStatusInFirestore(
+  id: string,
+  status: ClientErrorStatus
+): Promise<void> {
+  if (!isFirebaseGoogleAdmin()) {
+    throw new Error('Connect admin Google account to update error status.');
+  }
+  const path = `clientErrors/${id}`;
+  try {
+    await updateDoc(doc(db, 'clientErrors', id), {
+      status,
+      resolvedAt: status === 'resolved' ? serverTimestamp() : deleteField(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function adminDeleteClientErrorInFirestore(id: string): Promise<void> {
+  if (!isFirebaseGoogleAdmin()) {
+    throw new Error('Connect admin Google account to delete error logs.');
+  }
+  const path = `clientErrors/${id}`;
+  try {
+    await deleteDoc(doc(db, 'clientErrors', id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function adminClearClientErrorsInFirestore(): Promise<void> {
+  if (!isFirebaseGoogleAdmin()) {
+    throw new Error('Connect admin Google account to clear error logs.');
+  }
+  const path = 'clientErrors';
+  try {
+    for (let pass = 0; pass < 10; pass += 1) {
+      const snap = await getDocs(query(collection(db, 'clientErrors'), limit(200)));
+      if (snap.empty) return;
+      const batch = writeBatch(db);
+      snap.docs.forEach((d) => batch.delete(d.ref));
+      await batch.commit();
+      if (snap.size < 200) return;
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
 

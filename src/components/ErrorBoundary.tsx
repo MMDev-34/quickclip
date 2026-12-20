@@ -1,4 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
+import { reportClientError } from '../services/errorReporter';
 
 interface ErrorBoundaryProps {
   children: ReactNode;
@@ -6,36 +7,25 @@ interface ErrorBoundaryProps {
 
 interface ErrorBoundaryState {
   hasError: boolean;
-  message: string;
 }
 
 export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
   constructor(props: ErrorBoundaryProps) {
     super(props);
-    this.state = { hasError: false, message: '' };
+    this.state = { hasError: false };
   }
 
-  static getDerivedStateFromError(error: Error): ErrorBoundaryState {
-    let displayMessage = error.message || 'An unexpected error occurred.';
-    try {
-      const parsed = JSON.parse(error.message) as {
-        error?: string;
-        operationType?: string;
-        path?: string;
-      };
-      if (parsed && parsed.error) {
-        displayMessage = `${parsed.error}${
-          parsed.path ? ` (${parsed.operationType ?? 'op'} on ${parsed.path})` : ''
-        }`;
-      }
-    } catch {
-      // keep raw message
-    }
-    return { hasError: true, message: displayMessage };
+  static getDerivedStateFromError(): ErrorBoundaryState {
+    return { hasError: true };
   }
 
   componentDidCatch(error: Error, info: ErrorInfo): void {
-    console.error('QuickClip ErrorBoundary caught:', error, info);
+    void reportClientError({
+      error,
+      context: 'React ErrorBoundary',
+      source: 'boundary',
+      extraStack: info.componentStack,
+    });
   }
 
   render() {
@@ -44,10 +34,11 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
         <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950 px-4">
           <div className="max-w-md w-full rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6">
             <h1 className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
-              Something went wrong
+              An error occurred
             </h1>
-            <p className="mt-2 text-sm text-slate-600 dark:text-slate-400 break-words">
-              {this.state.message}
+            <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
+              Something went wrong while loading this page. The issue has been recorded for review.
+              Please reload and try again.
             </p>
             <button
               type="button"

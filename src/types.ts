@@ -88,6 +88,18 @@ export interface RoomPublicSummary {
   expiresAt: number;
 }
 
+export interface RoomLogEntry {
+  code: string;
+  name: string;
+  creatorUid: string;
+  creatorZprn: string;
+  creatorName: string;
+  status: 'active' | 'expired';
+  createdAt: number;
+  expiresAt: number;
+  expiredAt: number | null;
+}
+
 export type RoomActivityAction =
   | 'created'
   | 'connected'
@@ -176,6 +188,26 @@ export interface AccountEventItem {
   createdAt: number;
 }
 
+export type ClientErrorSource = 'boundary' | 'runtime' | 'promise' | 'action' | 'firestore';
+export type ClientErrorStatus = 'new' | 'resolved';
+
+export interface ClientErrorItem {
+  id: string;
+  uid: string;
+  zprn: string;
+  studentName: string;
+  source: ClientErrorSource;
+  message: string;
+  stack: string;
+  context: string;
+  path: string;
+  device: 'desktop' | 'mobile';
+  userAgent: string;
+  status: ClientErrorStatus;
+  createdAt: number;
+  resolvedAt: number | null;
+}
+
 export interface AdminBanRecord {
   zprn: string;
   reason: string;
@@ -239,6 +271,7 @@ export interface AdminOverviewData {
     feedbackTotal: number;
     feedbackOpen: number;
     pendingProfileRequests: number;
+    unresolvedErrors: number;
   };
   dailySeries: AdminDailyMetric[];
   addedZprns: string[];
@@ -247,6 +280,7 @@ export interface AdminOverviewData {
   accountEvents: AccountEventItem[];
   feedback: FeedbackItem[];
   profileRequests: ProfileChangeRequestItem[];
+  clientErrors: ClientErrorItem[];
   registry: {
     totalStudents: number;
     departments: Array<{ department: string; count: number }>;

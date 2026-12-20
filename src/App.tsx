@@ -12,8 +12,6 @@ import { ZprnModal, type VerifyIntent } from './components/ZprnModal';
 import {
   checkZprnAccountStatus,
   directLoginWithZprn,
-  recordSelfAccountDeleted,
-  recordVisitTelemetry,
 } from './api';
 import {
   DIRECT_ZPRN_LOGIN_ENABLED,
@@ -25,16 +23,21 @@ import { auth, signOutSession } from './firebase';
 import {
   checkFirestoreBanned,
   lookupStudentInFirestoreRegistry,
-  mirrorVisitToFirestore,
+  recordAccountEventInFirestore,
+  recordSiteVisitInFirestore,
 } from './services/firestoreAdmin';
+import { reportClientError, setErrorReporterUser } from './services/errorReporter';
+import { hydrateUserAvatar } from './components/IllustratedAvatars';
 import {
   deleteStudentAccount,
   deleteStudentPinSession,
   hasValidPinSession,
+  loadUserPreferences,
   loadUserProfile,
   markParticipantOffline,
   resetStudentPinViaEmailOtp,
   saveRoomBoardFirestore,
+  saveUserPreferences,
   saveUserProfile,
   subscribeToUserSavedTexts,
   updateVerifiedEmailFirestore,
@@ -86,8 +89,6 @@ function isQuAdminUrl(): boolean {
 
 function getInitialTheme(): ThemeMode {
   try {
-    const saved = localStorage.getItem('quickclip-theme');
-    if (saved === 'dark' || saved === 'light') return saved;
     if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
       return 'dark';
     }
@@ -133,15 +134,19 @@ export default function App() {
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
     document.documentElement.style.colorScheme = theme;
-    try {
-      localStorage.setItem('quickclip-theme', theme);
-    } catch {
-      // ignore
-    }
   }, [theme]);
 
   function handleToggleTheme(next: ThemeMode, origin?: ThemeTransitionOrigin) {
     runThemeTransition(next, theme, setTheme, origin);
+    if (firebaseUser && student) {
+      void saveUserPreferences(firebaseUser.uid, student.zprn, { theme: next }).catch((err) => {
+        void reportClientError({
+          error: err,
+          context: 'Save theme preference',
+          source: 'firestore',
+        });
+      });
+    }
   }
 
   useEffect(() => {
@@ -222,6 +227,41 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    setErrorReporterUser(
+      student ? { zprn: student.zprn, fullName: student.fullName } : null
+    );
+  }, [student]);
+
+  useEffect(() => {
+    if (!firebaseUser || !student) return;
+    let cancelled = false;
+    const zprn = student.zprn;
+
+    loadUserPreferences(zprn)
+      .then((prefs) => {
+        if (cancelled || !prefs) return;
+        if (prefs.theme === 'light' || prefs.theme === 'dark') {
+          setTheme(prefs.theme);
+        }
+        if (prefs.avatarId) {
+          hydrateUserAvatar(zprn, prefs.avatarId);
+        }
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        void reportClientError({
+          error: err,
+          context: 'Load user preferences',
+          source: 'firestore',
+        });
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [firebaseUser?.uid, student?.zprn]);
+
+  useEffect(() => {
     if (!authReady || !firebaseUser || !student) {
       setSavedTexts([]);
       setSavedLoading(false);
@@ -237,44 +277,33 @@ export default function App() {
         setSavedTexts(items);
         setSavedLoading(false);
       },
-      () => {
-        setSavedError('Could not load your saved texts.');
+      (err) => {
+        void reportClientError({
+          error: err,
+          context: 'Load saved texts',
+          source: 'firestore',
+        });
+        setSavedError('An error occurred while loading your saved texts.');
         setSavedLoading(false);
       }
     );
     return unsub;
   }, [authReady, firebaseUser, student]);
 
-  // Record one site visit per browser tab session
-  useEffect(() => {
-    try {
-      if (sessionStorage.getItem('qc-visit-recorded') === '1') return;
-      sessionStorage.setItem('qc-visit-recorded', '1');
-    } catch {
-      // continue best-effort if sessionStorage is restricted
-    }
-    const device = window.innerWidth < 768 ? 'mobile' : 'desktop';
-    const referrerType = readRoomInviteFromUrl() ? 'invite' : 'direct';
-    void recordVisitTelemetry({
-      visitorId: getOrCreateVisitorId(),
-      path: window.location.pathname || '/',
-      device,
-      referrerType,
-    });
-  }, []);
-
-  // Best-effort Firestore visit mirror once Firebase anonymous/authenticated session is ready
+  // Record one site visit per browser tab session directly in Firestore
   useEffect(() => {
     if (!authReady || !firebaseUser) return;
     try {
       if (sessionStorage.getItem('qc-fs-visit-recorded') === '1') return;
       sessionStorage.setItem('qc-fs-visit-recorded', '1');
     } catch {
-      // ignore
+      // continue best-effort if sessionStorage is restricted
     }
-    void mirrorVisitToFirestore({
+    void recordSiteVisitInFirestore({
+      visitorId: getOrCreateVisitorId(),
       path: window.location.pathname || '/',
       device: window.innerWidth < 768 ? 'mobile' : 'desktop',
+      referrerType: readRoomInviteFromUrl() ? 'invite' : 'direct',
       zprn: student?.zprn,
     });
   }, [authReady, firebaseUser, student?.zprn]);
@@ -448,6 +477,13 @@ export default function App() {
     if (token) {
       setSessionToken(token);
     }
+    void recordAccountEventInFirestore({
+      eventType: 'student_login',
+      zprn: verifiedStudent.zprn,
+      studentName: verifiedStudent.fullName,
+      detail: `Signed in via ZPRN (${verifiedStudent.department})`,
+      actor: 'student',
+    });
     setVerifyOpen(false);
     setLobbyNotice(null);
     if (autoInviteActiveRef.current && pendingInviteCode) {
@@ -612,8 +648,14 @@ export default function App() {
     const uidToDelete = firebaseUser.uid;
     const zprnToDelete = student.zprn;
     const nameToDelete = student.fullName;
+    await recordAccountEventInFirestore({
+      eventType: 'account_self_deleted',
+      zprn: zprnToDelete,
+      studentName: nameToDelete,
+      detail: 'Student deleted their own account settings/session',
+      actor: 'student',
+    });
     await deleteStudentAccount(uidToDelete, zprnToDelete);
-    void recordSelfAccountDeleted({ zprn: zprnToDelete, studentName: nameToDelete });
     clearDirectSessionStudent(uidToDelete);
     autoInviteActiveRef.current = false;
     setActiveRoom(null);

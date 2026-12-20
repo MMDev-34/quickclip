@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { formatRoomCode } from '../api';
 import { toFirstLastName } from '../lib/nameFormat';
+import { captureUserError } from '../services/errorReporter';
 import {
   clearClipsFirestore,
   expireRoomNowFirestore,
@@ -88,15 +89,8 @@ function getInitials(name: string): string {
   return (parts[0] || 'U').slice(0, 2).toUpperCase();
 }
 
-function extractReadableError(err: unknown): string {
-  if (!(err instanceof Error)) return 'Operation failed.';
-  try {
-    const parsed = JSON.parse(err.message) as { error?: string };
-    if (parsed?.error) return parsed.error;
-  } catch {
-    // keep raw message
-  }
-  return err.message;
+function extractReadableError(err: unknown, context = 'Room action'): string {
+  return captureUserError(err, context, 'action');
 }
 
 function formatActivityText(item: RoomActivityItem): string {
@@ -211,13 +205,15 @@ export function ClipRoom({
     const timer = window.setInterval(() => {
       const now = Date.now();
       setNowMs(now);
-      if (now >= room.expiresAt) {
+      if (now >= room.expiresAt && !roomClosedRef.current) {
         roomClosedRef.current = true;
-        onExitRoomRef.current('Room expired.');
+        void expireRoomNowFirestore(room.code, uid, studentRef.current).finally(() => {
+          onExitRoomRef.current('Room expired.');
+        });
       }
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [room.expiresAt]);
+  }, [room.code, room.expiresAt, uid]);
 
   useEffect(() => {
     setSyncStatus('connecting');
@@ -270,7 +266,7 @@ export function ClipRoom({
       },
       onError: (err) => {
         setSyncStatus('error');
-        setActionError(extractReadableError(err));
+        setActionError(extractReadableError(err, 'ClipRoom sync'));
       },
     });
 
@@ -289,7 +285,7 @@ export function ClipRoom({
         setSyncStatus('live');
       },
       (err) => {
-        setActionError(extractReadableError(err));
+        setActionError(extractReadableError(err, 'ClipRoom board sync'));
       }
     );
 
@@ -299,7 +295,7 @@ export function ClipRoom({
         setActivities(items);
       },
       (err) => {
-        setActionError(extractReadableError(err));
+        setActionError(extractReadableError(err, 'ClipRoom activity sync'));
       }
     );
 
@@ -351,7 +347,7 @@ export function ClipRoom({
       setBoardSavedFlash(true);
       window.setTimeout(() => setBoardSavedFlash(false), 1800);
     } catch (err) {
-      setActionError(extractReadableError(err));
+      setActionError(extractReadableError(err, 'ClipRoom save board'));
     } finally {
       setSavingBoard(false);
     }
@@ -382,7 +378,7 @@ export function ClipRoom({
       setPersonalSavedFlash(true);
       window.setTimeout(() => setPersonalSavedFlash(false), 1800);
     } catch (err) {
-      setActionError(extractReadableError(err));
+      setActionError(extractReadableError(err, 'ClipRoom save personal text'));
     } finally {
       setSavingPersonal(false);
     }
@@ -398,7 +394,7 @@ export function ClipRoom({
         await clearClipsFirestore(room);
       }
     } catch (err) {
-      setActionError(extractReadableError(err));
+      setActionError(extractReadableError(err, 'ClipRoom clear board'));
     }
   }
 
@@ -407,7 +403,7 @@ export function ClipRoom({
     try {
       await fn();
     } catch (err) {
-      setActionError(extractReadableError(err));
+      setActionError(extractReadableError(err, 'ClipRoom host action'));
     }
   }
 

@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { Resend } from 'resend';
-import * as XLSX from 'xlsx';
+import readXlsxFile from 'read-excel-file/node';
 import type { StudentRecord } from './src/types.ts';
 import {
   SlidingRateLimiter,
@@ -38,7 +38,6 @@ import {
 } from './server/studentDatabase.ts';
 import {
   banZprnAccount,
-  bootstrapAdminPasscode,
   clearBanSilently,
   clearVisitLogs,
   createFeedbackEntry,
@@ -49,6 +48,7 @@ import {
   getAdminSettingsSummary,
   getAdminTelemetrySnapshot,
   getBanRecord,
+  getConfiguredAdminEmail,
   getProfileChangeRequestById,
   isAdminAddedZprn,
   isZprnBanned,
@@ -60,6 +60,7 @@ import {
   updateAdminEmail,
   updateAdminPassword,
   updateFeedbackEntry,
+  verifyAdminLoginEmail,
   verifyAdminLoginPasscode,
   type FeedbackCategory,
   type FeedbackStatus,
@@ -90,7 +91,9 @@ const recoveryLimiter = new SlidingRateLimiter(8, 15 * 60 * 1000);
 const visitLimiter = new SlidingRateLimiter(45, 60 * 1000);
 const feedbackLimiter = new SlidingRateLimiter(10, 15 * 60 * 1000);
 const profileRequestLimiter = new SlidingRateLimiter(12, 15 * 60 * 1000);
-const adminLoginLimiter = new SlidingRateLimiter(12, 15 * 60 * 1000);
+const profileRequestReadLimiter = new SlidingRateLimiter(20, 60 * 1000);
+const selfDeleteLimiter = new SlidingRateLimiter(6, 15 * 60 * 1000);
+const adminLoginLimiter = new SlidingRateLimiter(6, 15 * 60 * 1000);
 
 interface PendingEmailOtp {
   email: string;
@@ -129,11 +132,8 @@ function maskEmail(email: string): string {
 }
 
 function getClientIp(req: express.Request): string {
-  const forwarded = req.headers['x-forwarded-for'];
-  if (typeof forwarded === 'string' && forwarded.length > 0) {
-    return forwarded.split(',')[0].trim();
-  }
-  return req.ip || 'unknown';
+  // Express resolves req.ip safely using app.set('trust proxy', 1) so clients cannot spoof X-Forwarded-For.
+  return req.ip || req.socket.remoteAddress || 'unknown';
 }
 
 function getAuthenticatedStudent(req: express.Request): StudentRecord | null {
@@ -174,7 +174,7 @@ function requireAdminAuth(
   }
   const token = authHeader.slice('Bearer '.length).trim();
   const verified = verifyAdminToken(token);
-  if (!verified) {
+  if (!verified || verified.email !== getConfiguredAdminEmail().trim().toLowerCase()) {
     res.status(401).json({ error: 'Admin session expired. Please sign in again.' });
     return;
   }
@@ -939,7 +939,7 @@ app.post('/api/settings/pin-otp/verify', (req, res) => {
 
 app.get('/api/profile-requests/mine', (req, res) => {
   const ip = getClientIp(req);
-  const limit = zPrnLookupLimiter.check(ip);
+  const limit = profileRequestReadLimiter.check(ip);
   if (!limit.allowed) {
     res.status(429).json({ error: `Too many requests. Wait ${limit.retryAfterSec}s.` });
     return;
@@ -1086,12 +1086,35 @@ app.post('/api/telemetry/visit', (req, res) => {
 });
 
 app.post('/api/account/self-deleted', (req, res) => {
+  const ip = getClientIp(req);
+  const ipLimit = selfDeleteLimiter.check(`ip:${ip}`);
+  if (!ipLimit.allowed) {
+    res.status(429).json({ error: `Too many requests. Wait ${ipLimit.retryAfterSec}s.` });
+    return;
+  }
+
   const rawZprn = typeof req.body?.zprn === 'string' ? normalizeZprn(req.body.zprn) : '';
   const studentName = typeof req.body?.studentName === 'string' ? req.body.studentName.trim().slice(0, 80) : '';
   if (!rawZprn || !/^[A-Z0-9]{6,20}$/.test(rawZprn)) {
     res.status(400).json({ error: 'Valid ZPRN required.' });
     return;
   }
+
+  const authHeader = req.headers.authorization;
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    const tokenPayload = verifySessionToken(authHeader.slice('Bearer '.length).trim());
+    if (!tokenPayload || tokenPayload.zprn !== rawZprn) {
+      res.status(403).json({ error: 'Session does not match the specified account.' });
+      return;
+    }
+  }
+
+  const zprnLimit = selfDeleteLimiter.check(`zprn:${rawZprn}`);
+  if (!zprnLimit.allowed) {
+    res.status(429).json({ error: `Too many requests. Wait ${zprnLimit.retryAfterSec}s.` });
+    return;
+  }
+
   recordAccountEvent({
     eventType: 'account_self_deleted',
     zprn: rawZprn,
@@ -1149,56 +1172,49 @@ app.get('/api/admin/auth-state', (_req, res) => {
   res.json(getAdminAuthMode());
 });
 
-app.post('/api/admin/bootstrap', (req, res) => {
-  const ip = getClientIp(req);
-  const limit = adminLoginLimiter.check(`boot:${ip}`);
-  if (!limit.allowed) {
-    res.status(429).json({ error: `Too many attempts. Wait ${limit.retryAfterSec}s.` });
-    return;
-  }
-
-  const mode = getAdminAuthMode();
-  if (mode.mode !== 'unclaimed') {
-    res.status(409).json({ error: 'Admin password is already configured.' });
-    return;
-  }
-
-  const password = typeof req.body?.password === 'string' ? req.body.password.trim() : '';
-  if (password.length < 8 || password.length > 128) {
-    res.status(400).json({ error: 'Admin password must be at least 8 characters.' });
-    return;
-  }
-
-  const ok = bootstrapAdminPasscode(password);
-  if (!ok) {
-    res.status(409).json({ error: 'Admin password is already configured.' });
-    return;
-  }
-
-  res.status(201).json({ token: signAdminToken() });
+app.post('/api/admin/bootstrap', (_req, res) => {
+  res.status(403).json({
+    error: 'Setting the admin passcode from the website is disabled. Configure ADMIN_PASSCODE in server environment secrets.',
+  });
 });
 
 app.post('/api/admin/login', (req, res) => {
   const ip = getClientIp(req);
-  const limit = adminLoginLimiter.check(`login:${ip}`);
-  if (!limit.allowed) {
-    res.status(429).json({ error: `Too many login attempts. Wait ${limit.retryAfterSec}s.` });
+  const ipLimit = adminLoginLimiter.check(`login:${ip}`);
+  if (!ipLimit.allowed) {
+    res.status(429).json({ error: `Too many login attempts. Wait ${ipLimit.retryAfterSec}s.` });
     return;
   }
 
   const mode = getAdminAuthMode();
   if (mode.mode === 'unclaimed') {
-    res.status(400).json({ error: 'Admin password not set yet. Complete initial setup first.' });
+    res.status(403).json({
+      error: 'Admin passcode is not configured on the server. Set ADMIN_PASSCODE in environment secrets to enable admin login.',
+    });
     return;
   }
 
+  const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
   const password = typeof req.body?.password === 'string' ? req.body.password : '';
-  if (!password || !verifyAdminLoginPasscode(password)) {
-    res.status(401).json({ error: 'Incorrect admin password.' });
+
+  if (email) {
+    const emailLimit = adminLoginLimiter.check(`login-email:${email}`);
+    if (!emailLimit.allowed) {
+      res.status(429).json({ error: `Too many login attempts. Wait ${emailLimit.retryAfterSec}s.` });
+      return;
+    }
+  }
+
+  // Evaluate both checks before returning so timing does not leak whether the email matched.
+  const emailValid = Boolean(email) && verifyAdminLoginEmail(email);
+  const passcodeValid = Boolean(password) && verifyAdminLoginPasscode(password);
+
+  if (!emailValid || !passcodeValid) {
+    res.status(401).json({ error: 'Invalid admin email or passcode.' });
     return;
   }
 
-  res.json({ token: signAdminToken() });
+  res.json({ token: signAdminToken(email), email });
 });
 
 app.get('/api/admin/overview', requireAdminAuth, (_req, res) => {
@@ -1616,6 +1632,13 @@ app.get('/api/admin/settings', requireAdminAuth, (_req, res) => {
 });
 
 app.post('/api/admin/settings/password', requireAdminAuth, (req, res) => {
+  const authMode = getAdminAuthMode().mode;
+  if (authMode === 'env' || authMode === 'unclaimed') {
+    res.status(403).json({
+      error: 'Admin passcode must be configured via the ADMIN_PASSCODE environment secret.',
+    });
+    return;
+  }
   const ip = getClientIp(req);
   const limit = adminLoginLimiter.check(`pwd:${ip}`);
   if (!limit.allowed) {
@@ -1808,7 +1831,7 @@ app.post('/api/admin/settings/email/verify-otp', requireAdminAuth, (req, res) =>
   res.json({ ok: true, adminEmail: newEmail, emailUpdatedAt });
 });
 
-app.get('/api/admin/registry/bundled-excel', requireAdminAuth, (_req, res) => {
+app.get('/api/admin/registry/bundled-excel', requireAdminAuth, async (_req, res) => {
   const filePath = path.resolve(__dirname, 'students_final_list.xlsx');
   if (!filePath.startsWith(__dirname + path.sep) || !fs.existsSync(filePath)) {
     res.status(404).json({ error: 'students_final_list.xlsx was not found on the server.' });
@@ -1816,16 +1839,28 @@ app.get('/api/admin/registry/bundled-excel', requireAdminAuth, (_req, res) => {
   }
   try {
     const buf = fs.readFileSync(filePath);
-    const workbook = XLSX.read(buf, { type: 'buffer' });
-    const firstSheetName = workbook.SheetNames[0];
-    if (!firstSheetName) {
-      res.status(400).json({ error: 'Spreadsheet has no sheets.' });
+    const sheets = await readXlsxFile(buf);
+    const firstSheet = sheets[0];
+    if (!firstSheet || firstSheet.data.length === 0) {
+      res.status(400).json({ error: 'Spreadsheet has no sheets or rows.' });
       return;
     }
-    const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(
-      workbook.Sheets[firstSheetName],
-      { defval: '' }
-    );
+    const [headerRow, ...dataRows] = firstSheet.data;
+    const headers = headerRow.map((h) => (h == null ? '' : String(h).trim()));
+    const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+    const rows: Array<Record<string, unknown>> = [];
+    for (const row of dataRows) {
+      const obj: Record<string, unknown> = {};
+      let hasValue = false;
+      for (let i = 0; i < headers.length; i += 1) {
+        const key = headers[i];
+        if (!key || FORBIDDEN_KEYS.has(key)) continue;
+        const val = row[i] ?? '';
+        if (val !== '') hasValue = true;
+        obj[key] = val instanceof Date ? val.toISOString() : val;
+      }
+      if (hasValue) rows.push(obj);
+    }
     res.json({
       fileName: 'students_final_list.xlsx',
       rowCount: rows.length,
@@ -1846,6 +1881,8 @@ const pruneTimer = setInterval(() => {
   visitLimiter.prune();
   feedbackLimiter.prune();
   profileRequestLimiter.prune();
+  profileRequestReadLimiter.prune();
+  selfDeleteLimiter.prune();
   adminLoginLimiter.prune();
   const now = Date.now();
   for (const [key, entry] of pendingEmailOtps.entries()) {

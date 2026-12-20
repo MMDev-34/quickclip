@@ -6,6 +6,7 @@ import { DIRECT_ZPRN_LOGIN_ENABLED } from '../authMode';
 import { getOriginFromEvent, type ThemeTransitionOrigin } from '../lib/themeTransition';
 import { getStudentShortName } from '../lib/nameFormat';
 import { hasRoomCreatorKey } from '../lib/roomCreatorKeys';
+import { captureUserError } from '../services/errorReporter';
 import {
   createFirestoreRoom,
   joinFirestoreRoom,
@@ -69,21 +70,32 @@ function extractRoomCode(raw: string): string {
   return candidate.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
 }
 
-function formatFriendlyError(err: unknown): string {
-  if (!(err instanceof Error)) return 'Action failed.';
-  const raw = err.message;
-  try {
-    const parsed = JSON.parse(raw) as { error?: string };
-    if (parsed?.error) {
-      if (parsed.error.toLowerCase().includes('permission')) {
-        return 'Incorrect room password or restricted room.';
-      }
-      return parsed.error;
+const SAFE_ROOM_MESSAGES = new Set([
+  'Room not found or expired.',
+  'Room has expired.',
+  'Room is locked by the host.',
+  'Password required.',
+  'Incorrect room password.',
+  'You were removed from this room.',
+  'Account is suspended.',
+]);
+
+function formatFriendlyError(err: unknown, context = 'Room action'): string {
+  if (err instanceof Error) {
+    const raw = err.message.trim();
+    if (SAFE_ROOM_MESSAGES.has(raw)) {
+      return raw;
     }
-  } catch {
-    // non-JSON
+    try {
+      const parsed = JSON.parse(raw) as { error?: string };
+      if (parsed?.error && parsed.error.toLowerCase().includes('permission')) {
+        return captureUserError(err, context, 'firestore');
+      }
+    } catch {
+      // non-JSON
+    }
   }
-  return raw;
+  return captureUserError(err, context, 'action');
 }
 
 function formatExpiryLabel(expiresAt: number, now = Date.now()): string {
@@ -231,7 +243,7 @@ export function HomeWorkspace({
       .catch((err) => {
         if (!cancelled) {
           setPreview(null);
-          setJoinError(formatFriendlyError(err));
+          setJoinError(formatFriendlyError(err, 'Preview room'));
         }
       });
     return () => {
@@ -251,7 +263,7 @@ export function HomeWorkspace({
       });
       onEnterRoom(room);
     } catch (err) {
-      setCreateError(formatFriendlyError(err));
+      setCreateError(formatFriendlyError(err, 'Create room'));
     } finally {
       setCreateLoading(false);
     }
@@ -281,7 +293,7 @@ export function HomeWorkspace({
       );
       onEnterRoom(room);
     } catch (err) {
-      setJoinError(formatFriendlyError(err));
+      setJoinError(formatFriendlyError(err, 'Join room'));
     } finally {
       setJoinLoading(false);
     }
@@ -308,7 +320,7 @@ export function HomeWorkspace({
       } else {
         setLiveRoomError({
           code: room.code,
-          message: formatFriendlyError(err),
+          message: formatFriendlyError(err, 'Join live room'),
         });
       }
     } finally {
@@ -491,7 +503,7 @@ export function HomeWorkspace({
                               await onDeleteAccount();
                               setConfirmDeleteAccount(false);
                             } catch (err) {
-                              setCreateError(formatFriendlyError(err));
+                              setCreateError(formatFriendlyError(err, 'Delete account'));
                             } finally {
                               setDeleteAccountLoading(false);
                             }

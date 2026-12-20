@@ -1,15 +1,4 @@
-import { useState } from 'react';
-import { Radio, RefreshCw, Shield, Trash2 } from 'lucide-react';
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/src/components/ui/alert-dialog';
+import { Radio, RefreshCw, Shield } from 'lucide-react';
 import { Alert, AlertDescription, AlertTitle } from '@/src/components/ui/alert';
 import { Badge } from '@/src/components/ui/badge';
 import { Button } from '@/src/components/ui/button';
@@ -40,18 +29,32 @@ import {
 } from '@/src/components/ui/table';
 import { formatRoomCode } from '../../api';
 import { ADMIN_GOOGLE_EMAIL } from '../../services/firestoreAdmin';
-import type { RoomPublicSummary } from '../../types';
+import type { RoomLogEntry } from '../../types';
 
 interface AdminRoomsTabProps {
   googleAdminConnected: boolean;
   googleAuthBusy: boolean;
   loadingRooms: boolean;
-  rooms: RoomPublicSummary[];
+  rooms: RoomLogEntry[];
   roomBusyCode: string | null;
   onConnectGoogleAdmin: () => Promise<void>;
   onReloadRooms: () => Promise<void>;
-  onExpireRoom: (code: string) => Promise<void>;
-  onDeleteRoom: (code: string) => Promise<void>;
+  onExpireRoom: (room: RoomLogEntry) => Promise<void>;
+}
+
+function formatLogDateTime(ts: number | null): string {
+  if (!ts || !Number.isFinite(ts) || ts <= 0) return '—';
+  try {
+    return new Date(ts).toLocaleString(undefined, {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  } catch {
+    return '—';
+  }
 }
 
 export function AdminRoomsTab({
@@ -63,16 +66,14 @@ export function AdminRoomsTab({
   onConnectGoogleAdmin,
   onReloadRooms,
   onExpireRoom,
-  onDeleteRoom,
 }: AdminRoomsTabProps) {
-  const [deleteTarget, setDeleteTarget] = useState<RoomPublicSummary | null>(null);
-
   return (
     <Card className="overflow-hidden">
       <CardHeader>
-        <CardTitle>Firestore live rooms moderation</CardTitle>
+        <CardTitle>Live &amp; expired room logs</CardTitle>
         <CardDescription>
-          Inspect, force-expire, or delete active clip rooms stored in Firestore.
+          Rooms are automatically deleted when they expire. Review room history and force-expire
+          live rooms.
         </CardDescription>
         <CardAction>
           {!googleAdminConnected ? (
@@ -105,7 +106,7 @@ export function AdminRoomsTab({
                 className={loadingRooms ? 'animate-spin' : undefined}
                 aria-hidden="true"
               />
-              Reload rooms
+              Reload logs
             </Button>
           )}
         </CardAction>
@@ -117,8 +118,8 @@ export function AdminRoomsTab({
             <Shield aria-hidden="true" />
             <AlertTitle>Firebase Google sign-in required</AlertTitle>
             <AlertDescription>
-              Sign in with the designated admin Google account ({ADMIN_GOOGLE_EMAIL}) to inspect or
-              expire live Firestore rooms.
+              Sign in with the designated admin Google account ({ADMIN_GOOGLE_EMAIL}) to view room
+              logs or force-expire live rooms.
             </AlertDescription>
           </Alert>
         ) : loadingRooms ? (
@@ -134,71 +135,68 @@ export function AdminRoomsTab({
                 <EmptyMedia variant="icon">
                   <Radio aria-hidden="true" />
                 </EmptyMedia>
-                <EmptyTitle>No Firestore rooms found</EmptyTitle>
+                <EmptyTitle>No room logs found</EmptyTitle>
                 <EmptyDescription>
-                  Active and expired clip rooms will appear here once created by students.
+                  Live and expired room logs will appear here once rooms are created.
                 </EmptyDescription>
               </EmptyHeader>
             </Empty>
           </div>
         ) : (
-          <div className="border-t border-border">
+          <div className="overflow-x-auto border-t border-border">
             <Table>
               <TableHeader>
                 <TableRow className="bg-muted/40 hover:bg-muted/40">
+                  <TableHead>Created</TableHead>
+                  <TableHead>Expired</TableHead>
                   <TableHead>Code</TableHead>
                   <TableHead>Room name</TableHead>
                   <TableHead>Creator</TableHead>
                   <TableHead>Status</TableHead>
-                  <TableHead className="text-right">Actions</TableHead>
+                  <TableHead className="text-right">Action</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {rooms.map((r) => {
                   const busy = roomBusyCode === r.code;
+                  const isLive = r.status === 'active';
                   return (
                     <TableRow key={r.code}>
+                      <TableCell className="text-xs text-muted-foreground tabular-nums whitespace-nowrap">
+                        {formatLogDateTime(r.createdAt)}
+                      </TableCell>
+                      <TableCell className="text-xs text-muted-foreground tabular-nums whitespace-nowrap">
+                        {isLive ? '—' : formatLogDateTime(r.expiredAt)}
+                      </TableCell>
                       <TableCell className="font-mono font-medium text-primary tabular-nums whitespace-nowrap">
                         {formatRoomCode(r.code)}
                       </TableCell>
                       <TableCell className="font-medium text-foreground">{r.name}</TableCell>
-                      <TableCell className="text-muted-foreground">
+                      <TableCell className="text-muted-foreground whitespace-nowrap">
                         {r.creatorName}{' '}
                         <span className="font-mono text-[11px] tabular-nums">
                           ({r.creatorZprn || '–'})
                         </span>
                       </TableCell>
                       <TableCell>
-                        <Badge
-                          variant={r.status === 'active' ? 'positive' : 'secondary'}
-                          className="capitalize"
-                        >
-                          {r.status}
+                        <Badge variant={isLive ? 'positive' : 'secondary'}>
+                          {isLive ? 'Live' : 'Expired'}
                         </Badge>
                       </TableCell>
-                      <TableCell className="text-right">
-                        <div className="inline-flex items-center justify-end gap-1.5">
-                          {r.status === 'active' && (
-                            <Button
-                              variant="outline"
-                              size="xs"
-                              disabled={busy}
-                              onClick={() => void onExpireRoom(r.code)}
-                            >
-                              {busy && <Spinner data-icon="inline-start" />}
-                              Force expire
-                            </Button>
-                          )}
+                      <TableCell className="text-right whitespace-nowrap">
+                        {isLive ? (
                           <Button
-                            variant="outline-destructive"
-                            size="icon-xs"
+                            variant="outline"
+                            size="xs"
                             disabled={busy}
-                            onClick={() => setDeleteTarget(r)}
-                            aria-label={`Delete room ${formatRoomCode(r.code)}`}
+                            onClick={() => void onExpireRoom(r)}
                           >
-                            <Trash2 aria-hidden="true" />
+                            {busy && <Spinner data-icon="inline-start" />}
+                            Force expire
                           </Button>
-                        </div>
+                        ) : (
+                          <span className="text-xs text-muted-foreground">—</span>
+                        )}
                       </TableCell>
                     </TableRow>
                   );
@@ -208,37 +206,6 @@ export function AdminRoomsTab({
           </div>
         )}
       </CardContent>
-
-      <AlertDialog
-        open={deleteTarget !== null}
-        onOpenChange={(open) => !open && setDeleteTarget(null)}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Delete Firestore room?</AlertDialogTitle>
-            <AlertDialogDescription>
-              This permanently removes room{' '}
-              <span className="font-mono font-medium text-foreground">
-                {deleteTarget ? formatRoomCode(deleteTarget.code) : ''}
-              </span>{' '}
-              ({deleteTarget?.name}) from Firestore.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={async (e) => {
-                e.preventDefault();
-                if (!deleteTarget) return;
-                await onDeleteRoom(deleteTarget.code);
-                setDeleteTarget(null);
-              }}
-            >
-              Delete room
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
     </Card>
   );
 }

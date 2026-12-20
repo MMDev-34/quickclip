@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import {
   Activity,
   AlertCircle,
+  AlertTriangle,
   ArrowLeft,
   CheckCircle2,
   Database,
@@ -13,41 +14,49 @@ import {
   Radio,
   RefreshCw,
   Settings,
+  Shield,
   Users,
   X,
 } from 'lucide-react';
-import { Alert, AlertDescription } from '@/src/components/ui/alert';
+import { Alert, AlertDescription, AlertTitle } from '@/src/components/ui/alert';
 import { Button } from '@/src/components/ui/button';
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from '@/src/components/ui/card';
 import { Separator } from '@/src/components/ui/separator';
 import { Skeleton } from '@/src/components/ui/skeleton';
+import { Spinner } from '@/src/components/ui/spinner';
 import { Tabs, TabsList, TabsTrigger } from '@/src/components/ui/tabs';
 import { cn } from '@/src/lib/utils';
 import {
-  adminBanStudentApi,
-  adminClearVisitLogsApi,
-  adminDeleteFeedbackApi,
-  adminDeleteProfileRequestApi,
   adminFetchSettings,
-  adminResolveProfileRequestApi,
-  adminUnbanStudentApi,
-  adminUpdateFeedbackApi,
-  adminUpdateStudentApi,
-  bootstrapAdminPasscodeApi,
   fetchAdminAuthState,
-  fetchAdminOverview,
   loginAdminApi,
 } from '../api';
 import {
+  ADMIN_GOOGLE_EMAIL,
+  adminClearClientErrorsInFirestore,
+  adminClearSiteVisitsInFirestore,
+  adminDeleteClientErrorInFirestore,
+  adminDeleteFeedbackInFirestore,
+  adminDeleteProfileRequestInFirestore,
   adminDeleteRegisteredAccountInFirestore,
-  adminDeleteRoomInFirestore,
   adminExpireRoomInFirestore,
+  adminResolveProfileRequestInFirestore,
+  adminUpdateClientErrorStatusInFirestore,
+  adminUpdateFeedbackInFirestore,
   adminUpdateRegisteredAccountInFirestore,
-  fetchAllRoomsForAdmin,
+  fetchAdminOverviewFromFirestore,
   fetchRegisteredAccountsForAdmin,
-  fetchRegistryCountFromFirestore,
+  fetchRoomLogsForAdmin,
   isFirebaseGoogleAdmin,
   mirrorBanToFirestore,
   mirrorUnbanFromFirestore,
+  recordAccountEventInFirestore,
   setActiveAdminGoogleEmail,
   signInFirebaseAdminWithGoogle,
   upsertRegistryStudent,
@@ -56,14 +65,16 @@ import type {
   AdminOverviewData,
   AdminRegisteredAccount,
   AdminSettingsData,
+  ClientErrorStatus,
   FeedbackItem,
   FeedbackStatus,
   ProfileChangeRequestItem,
-  RoomPublicSummary,
+  RoomLogEntry,
 } from '../types';
 import { AdminAccountsTab } from './admin/AdminAccountsTab';
 import { AdminActivityTab } from './admin/AdminActivityTab';
 import { AdminAuthGate } from './admin/AdminAuthGate';
+import { AdminErrorsTab } from './admin/AdminErrorsTab';
 import { AdminFeedbackTab } from './admin/AdminFeedbackTab';
 import { AdminOverviewTab } from './admin/AdminOverviewTab';
 import { AdminRegistryTab } from './admin/AdminRegistryTab';
@@ -102,6 +113,11 @@ const SECTION_META: Record<AdminTab, { label: string; title: string; description
     title: 'User feedback inbox',
     description: 'Triage bug reports, feature requests, and ratings submitted by QuickClip users.',
   },
+  errors: {
+    label: 'Errors',
+    title: 'Captured client errors',
+    description: 'Inspect technical errors captured from the user-facing site while users see a safe generic message.',
+  },
   activity: {
     label: 'Visits & Audit',
     title: 'Visits & audit log',
@@ -109,8 +125,8 @@ const SECTION_META: Record<AdminTab, { label: string; title: string; description
   },
   rooms: {
     label: 'Live Rooms',
-    title: 'Live Firestore rooms',
-    description: 'Moderate active rooms stored in Firestore using your designated Google admin account.',
+    title: 'Live rooms & logs',
+    description: 'View logs of live and expired rooms and force-expire active rooms. Expired rooms are deleted automatically.',
   },
   settings: {
     label: 'Settings',
@@ -123,8 +139,8 @@ export function AdminPage({ onBackHome }: AdminPageProps) {
   // Admin token stored strictly in React memory (never persisted to browser storage)
   const [adminToken, setAdminToken] = useState<string | null>(null);
   const [authMode, setAuthMode] = useState<'loading' | 'unclaimed' | 'claimed' | 'env'>('loading');
+  const [emailInput, setEmailInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
-  const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -153,10 +169,14 @@ export function AdminPage({ onBackHome }: AdminPageProps) {
   const [noteDrafts, setNoteDrafts] = useState<Record<string, string>>({});
   const [feedbackBusyId, setFeedbackBusyId] = useState<string | null>(null);
 
+  // Client errors state
+  const [errorBusyId, setErrorBusyId] = useState<string | null>(null);
+  const [clearingErrors, setClearingErrors] = useState(false);
+
   // Firestore Google Admin rooms moderation state
   const [googleAdminConnected, setGoogleAdminConnected] = useState(() => isFirebaseGoogleAdmin());
   const [googleAuthBusy, setGoogleAuthBusy] = useState(false);
-  const [firestoreRooms, setFirestoreRooms] = useState<RoomPublicSummary[]>([]);
+  const [firestoreRooms, setFirestoreRooms] = useState<RoomLogEntry[]>([]);
   const [loadingRooms, setLoadingRooms] = useState(false);
   const [roomBusyCode, setRoomBusyCode] = useState<string | null>(null);
   const [adminSettings, setAdminSettings] = useState<AdminSettingsData | null>(null);
@@ -175,16 +195,15 @@ export function AdminPage({ onBackHome }: AdminPageProps) {
     };
   }, []);
 
-  async function refreshOverview(token: string) {
+  async function refreshOverview() {
+    if (!isFirebaseGoogleAdmin()) {
+      setGoogleAdminConnected(false);
+      return;
+    }
+    setGoogleAdminConnected(true);
     setLoadingOverview(true);
     try {
-      const data = await fetchAdminOverview(token);
-      if (data.registry.totalStudents === 0 && isFirebaseGoogleAdmin()) {
-        const fsCount = await fetchRegistryCountFromFirestore().catch(() => 0);
-        if (fsCount > 0) {
-          data.registry = { ...data.registry, totalStudents: fsCount };
-        }
-      }
+      const data = await fetchAdminOverviewFromFirestore();
       setOverview(data);
 
       const nextDrafts: Record<string, string> = {};
@@ -208,16 +227,10 @@ export function AdminPage({ onBackHome }: AdminPageProps) {
       setRequestNoteDrafts(nextReqNotes);
       setRequestEditDrafts(nextReqEdits);
     } catch (err) {
-      const status = (err as { status?: number })?.status;
-      if (status === 401) {
-        setAdminToken(null);
-        setAuthError('Session expired. Please sign in again.');
-      } else {
-        setBannerMessage({
-          kind: 'err',
-          text: err instanceof Error ? err.message : 'Failed to load admin overview.',
-        });
-      }
+      setBannerMessage({
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'Failed to load Firestore admin overview.',
+      });
     } finally {
       setLoadingOverview(false);
     }
@@ -251,12 +264,12 @@ export function AdminPage({ onBackHome }: AdminPageProps) {
     setGoogleAdminConnected(true);
     setLoadingRooms(true);
     try {
-      const rooms = await fetchAllRoomsForAdmin();
+      const rooms = await fetchRoomLogsForAdmin();
       setFirestoreRooms(rooms);
     } catch (err) {
       setBannerMessage({
         kind: 'err',
-        text: err instanceof Error ? err.message : 'Could not load Firestore rooms.',
+        text: err instanceof Error ? err.message : 'Could not load room logs.',
       });
     } finally {
       setLoadingRooms(false);
@@ -265,7 +278,6 @@ export function AdminPage({ onBackHome }: AdminPageProps) {
 
   useEffect(() => {
     if (!adminToken) return;
-    void refreshOverview(adminToken);
     adminFetchSettings(adminToken)
       .then((data) => {
         setAdminSettings(data);
@@ -273,23 +285,31 @@ export function AdminPage({ onBackHome }: AdminPageProps) {
         const connected = isFirebaseGoogleAdmin(data.adminEmail);
         setGoogleAdminConnected(connected);
         if (connected) {
-          void refreshRegisteredAccounts();
+          void Promise.all([refreshOverview(), refreshRegisteredAccounts()]);
         }
       })
       .catch(() => {
         if (isFirebaseGoogleAdmin()) {
           setGoogleAdminConnected(true);
-          void refreshRegisteredAccounts();
+          void Promise.all([refreshOverview(), refreshRegisteredAccounts()]);
         }
       });
   }, [adminToken]);
 
   useEffect(() => {
-    if (adminToken && activeTab === 'rooms' && isFirebaseGoogleAdmin()) {
+    if (!adminToken || !isFirebaseGoogleAdmin()) return;
+    if (activeTab === 'rooms') {
       void refreshFirestoreRooms();
-    }
-    if (adminToken && activeTab === 'accounts' && isFirebaseGoogleAdmin()) {
+    } else if (activeTab === 'accounts') {
       void refreshRegisteredAccounts();
+    } else if (
+      activeTab === 'overview' ||
+      activeTab === 'requests' ||
+      activeTab === 'feedback' ||
+      activeTab === 'errors' ||
+      activeTab === 'activity'
+    ) {
+      void refreshOverview();
     }
   }, [adminToken, activeTab]);
 
@@ -298,36 +318,27 @@ export function AdminPage({ onBackHome }: AdminPageProps) {
     setAuthError(null);
 
     if (authMode === 'unclaimed') {
-      if (passwordInput.trim().length < 8) {
-        setAuthError('Choose a passcode of at least 8 characters.');
-        return;
-      }
-      if (passwordInput !== confirmPasswordInput) {
-        setAuthError('Passcodes do not match.');
-        return;
-      }
-      setAuthBusy(true);
-      try {
-        const res = await bootstrapAdminPasscodeApi(passwordInput.trim());
-        setAuthMode('claimed');
-        setPasswordInput('');
-        setConfirmPasswordInput('');
-        setAdminToken(res.token);
-      } catch (err) {
-        setAuthError(err instanceof Error ? err.message : 'Setup failed.');
-      } finally {
-        setAuthBusy(false);
-      }
+      setAuthError('Admin passcode is not configured on the server.');
+      return;
+    }
+
+    const cleanEmail = emailInput.trim().toLowerCase();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+      setAuthError('Enter a valid admin email address.');
+      return;
+    }
+    if (!passwordInput) {
+      setAuthError('Enter the admin passcode.');
       return;
     }
 
     setAuthBusy(true);
     try {
-      const res = await loginAdminApi(passwordInput);
+      const res = await loginAdminApi(cleanEmail, passwordInput);
       setPasswordInput('');
       setAdminToken(res.token);
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Invalid passcode.');
+      setAuthError(err instanceof Error ? err.message : 'Invalid admin email or passcode.');
     } finally {
       setAuthBusy(false);
     }
@@ -370,19 +381,19 @@ export function AdminPage({ onBackHome }: AdminPageProps) {
           department: payload.department,
           year: payload.year,
         }),
-        adminUpdateStudentApi(adminToken, account.zprn, {
-          firstName: payload.firstName,
-          middleName: payload.middleName,
-          surname: payload.surname,
-          department: payload.department,
-          year: payload.year,
-        }).catch(() => undefined),
+        recordAccountEventInFirestore({
+          eventType: 'account_updated',
+          zprn: account.zprn,
+          studentName: payload.fullName,
+          detail: `Updated profile (${payload.department} · ${payload.year})`,
+          actor: 'admin',
+        }),
       ]);
       setBannerMessage({
         kind: 'ok',
         text: `Updated ${account.zprn} (${payload.fullName} · ${payload.department} · ${payload.year}).`,
       });
-      await Promise.all([refreshOverview(adminToken), refreshRegisteredAccounts()]);
+      await Promise.all([refreshOverview(), refreshRegisteredAccounts()]);
       return true;
     } catch (err) {
       setBannerMessage({
@@ -397,14 +408,23 @@ export function AdminPage({ onBackHome }: AdminPageProps) {
 
   async function handleBanAccount(zprn: string, reasonInput: string): Promise<boolean> {
     if (!adminToken) return false;
+    if (!isFirebaseGoogleAdmin()) {
+      setBannerMessage({ kind: 'err', text: 'Connect Google admin access first to ban accounts.' });
+      return false;
+    }
     const reason = reasonInput.trim() || 'Suspended by administrator';
     setRowBusyZprn(zprn);
     setBannerMessage(null);
     try {
-      await adminBanStudentApi(adminToken, { zprn, reason }).catch(() => undefined);
       await mirrorBanToFirestore(zprn, reason);
+      await recordAccountEventInFirestore({
+        eventType: 'account_banned',
+        zprn,
+        detail: `Suspended account: ${reason}`,
+        actor: 'admin',
+      });
       setBannerMessage({ kind: 'ok', text: `Suspended ${zprn}. Login is now blocked.` });
-      await Promise.all([refreshOverview(adminToken), refreshRegisteredAccounts()]);
+      await Promise.all([refreshOverview(), refreshRegisteredAccounts()]);
       return true;
     } catch (err) {
       setBannerMessage({
@@ -419,13 +439,22 @@ export function AdminPage({ onBackHome }: AdminPageProps) {
 
   async function handleUnbanAccount(zprn: string) {
     if (!adminToken) return;
+    if (!isFirebaseGoogleAdmin()) {
+      setBannerMessage({ kind: 'err', text: 'Connect Google admin access first to unban accounts.' });
+      return;
+    }
     setRowBusyZprn(zprn);
     setBannerMessage(null);
     try {
-      await adminUnbanStudentApi(adminToken, zprn).catch(() => undefined);
       await mirrorUnbanFromFirestore(zprn);
+      await recordAccountEventInFirestore({
+        eventType: 'account_unbanned',
+        zprn,
+        detail: 'Lifted account suspension',
+        actor: 'admin',
+      });
       setBannerMessage({ kind: 'ok', text: `Lifted suspension for ${zprn}.` });
-      await Promise.all([refreshOverview(adminToken), refreshRegisteredAccounts()]);
+      await Promise.all([refreshOverview(), refreshRegisteredAccounts()]);
     } catch (err) {
       setBannerMessage({
         kind: 'err',
@@ -442,11 +471,18 @@ export function AdminPage({ onBackHome }: AdminPageProps) {
     setBannerMessage(null);
     try {
       await adminDeleteRegisteredAccountInFirestore(account);
+      await recordAccountEventInFirestore({
+        eventType: 'account_deleted',
+        zprn: account.zprn,
+        studentName: account.fullName,
+        detail: `Removed portal registration (${account.email})`,
+        actor: 'admin',
+      });
       setBannerMessage({
         kind: 'ok',
         text: `Removed portal registration for ${account.zprn} (${account.email}).`,
       });
-      await Promise.all([refreshOverview(adminToken), refreshRegisteredAccounts()]);
+      await Promise.all([refreshOverview(), refreshRegisteredAccounts()]);
       return true;
     } catch (err) {
       setBannerMessage({
@@ -464,6 +500,13 @@ export function AdminPage({ onBackHome }: AdminPageProps) {
     nextStatus: 'approved' | 'rejected'
   ) {
     if (!adminToken) return;
+    if (!isFirebaseGoogleAdmin()) {
+      setBannerMessage({
+        kind: 'err',
+        text: 'Connect Google admin access first to resolve profile change requests.',
+      });
+      return;
+    }
     setRequestBusyId(req.id);
     setBannerMessage(null);
     const editDraft = requestEditDrafts[req.id] || {
@@ -481,14 +524,6 @@ export function AdminPage({ onBackHome }: AdminPageProps) {
       const targetYear = editDraft.year.trim();
       const targetFullName = [targetFirst, targetMiddle, targetSurname].filter(Boolean).join(' ');
 
-      if (nextStatus === 'approved' && !isFirebaseGoogleAdmin()) {
-        setBannerMessage({
-          kind: 'err',
-          text: 'Connect Google admin access first so approved changes are saved to the Firestore student registry.',
-        });
-        return;
-      }
-
       if (nextStatus === 'approved') {
         await Promise.all([
           upsertRegistryStudent({
@@ -505,10 +540,17 @@ export function AdminPage({ onBackHome }: AdminPageProps) {
             department: targetDept,
             year: targetYear,
           }),
+          recordAccountEventInFirestore({
+            eventType: 'account_updated',
+            zprn: req.zprn,
+            studentName: targetFullName || targetFirst,
+            detail: `Approved profile change (${targetDept} · ${targetYear})`,
+            actor: 'admin',
+          }),
         ]);
       }
 
-      const res = await adminResolveProfileRequestApi(adminToken, req.id, {
+      await adminResolveProfileRequestInFirestore(req.id, {
         status: nextStatus,
         adminNote: requestNoteDrafts[req.id] ?? '',
         ...(nextStatus === 'approved'
@@ -526,15 +568,10 @@ export function AdminPage({ onBackHome }: AdminPageProps) {
         kind: 'ok',
         text:
           nextStatus === 'approved'
-            ? `Approved and applied profile changes for ${req.zprn}${
-                res.student ? ` (${res.student.fullName})` : ''
-              }.`
+            ? `Approved and applied profile changes for ${req.zprn} (${targetFullName || targetFirst}).`
             : `Rejected profile change request for ${req.zprn}.`,
       });
-      await Promise.all([
-        refreshOverview(adminToken),
-        isFirebaseGoogleAdmin() ? refreshRegisteredAccounts() : Promise.resolve(),
-      ]);
+      await Promise.all([refreshOverview(), refreshRegisteredAccounts()]);
     } catch (err) {
       setBannerMessage({
         kind: 'err',
@@ -549,8 +586,8 @@ export function AdminPage({ onBackHome }: AdminPageProps) {
     if (!adminToken) return;
     setRequestBusyId(id);
     try {
-      await adminDeleteProfileRequestApi(adminToken, id);
-      await refreshOverview(adminToken);
+      await adminDeleteProfileRequestInFirestore(id);
+      await refreshOverview();
     } catch (err) {
       setBannerMessage({
         kind: 'err',
@@ -565,11 +602,11 @@ export function AdminPage({ onBackHome }: AdminPageProps) {
     if (!adminToken) return;
     setFeedbackBusyId(item.id);
     try {
-      await adminUpdateFeedbackApi(adminToken, item.id, {
+      await adminUpdateFeedbackInFirestore(item.id, {
         status: nextStatus,
         adminNote: noteDrafts[item.id] ?? item.adminNote,
       });
-      await refreshOverview(adminToken);
+      await refreshOverview();
     } catch (err) {
       setBannerMessage({
         kind: 'err',
@@ -584,11 +621,11 @@ export function AdminPage({ onBackHome }: AdminPageProps) {
     if (!adminToken) return;
     setFeedbackBusyId(item.id);
     try {
-      await adminUpdateFeedbackApi(adminToken, item.id, {
+      await adminUpdateFeedbackInFirestore(item.id, {
         adminNote: noteDrafts[item.id] ?? '',
       });
       setBannerMessage({ kind: 'ok', text: 'Saved admin note.' });
-      await refreshOverview(adminToken);
+      await refreshOverview();
     } catch (err) {
       setBannerMessage({
         kind: 'err',
@@ -603,8 +640,8 @@ export function AdminPage({ onBackHome }: AdminPageProps) {
     if (!adminToken) return;
     setFeedbackBusyId(id);
     try {
-      await adminDeleteFeedbackApi(adminToken, id);
-      await refreshOverview(adminToken);
+      await adminDeleteFeedbackInFirestore(id);
+      await refreshOverview();
     } catch (err) {
       setBannerMessage({
         kind: 'err',
@@ -618,14 +655,63 @@ export function AdminPage({ onBackHome }: AdminPageProps) {
   async function handleClearVisits() {
     if (!adminToken) return;
     try {
-      await adminClearVisitLogsApi(adminToken);
+      await adminClearSiteVisitsInFirestore();
       setBannerMessage({ kind: 'ok', text: 'Cleared visit log entries.' });
-      await refreshOverview(adminToken);
+      await refreshOverview();
     } catch (err) {
       setBannerMessage({
         kind: 'err',
         text: err instanceof Error ? err.message : 'Failed to clear visit logs.',
       });
+    }
+  }
+
+  async function handleUpdateClientErrorStatus(id: string, nextStatus: ClientErrorStatus) {
+    if (!adminToken) return;
+    setErrorBusyId(id);
+    try {
+      await adminUpdateClientErrorStatusInFirestore(id, nextStatus);
+      await refreshOverview();
+    } catch (err) {
+      setBannerMessage({
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'Failed to update error status.',
+      });
+    } finally {
+      setErrorBusyId(null);
+    }
+  }
+
+  async function handleDeleteClientError(id: string) {
+    if (!adminToken) return;
+    setErrorBusyId(id);
+    try {
+      await adminDeleteClientErrorInFirestore(id);
+      await refreshOverview();
+    } catch (err) {
+      setBannerMessage({
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'Failed to delete error log.',
+      });
+    } finally {
+      setErrorBusyId(null);
+    }
+  }
+
+  async function handleClearClientErrors() {
+    if (!adminToken) return;
+    setClearingErrors(true);
+    try {
+      await adminClearClientErrorsInFirestore();
+      setBannerMessage({ kind: 'ok', text: 'Cleared all captured error logs.' });
+      await refreshOverview();
+    } catch (err) {
+      setBannerMessage({
+        kind: 'err',
+        text: err instanceof Error ? err.message : 'Failed to clear error logs.',
+      });
+    } finally {
+      setClearingErrors(false);
     }
   }
 
@@ -636,19 +722,9 @@ export function AdminPage({ onBackHome }: AdminPageProps) {
       await signInFirebaseAdminWithGoogle(adminSettings?.adminEmail);
       setGoogleAdminConnected(true);
       await Promise.all([
+        refreshOverview(),
         refreshRegisteredAccounts(),
         refreshFirestoreRooms(),
-        fetchRegistryCountFromFirestore()
-          .then((fsCount) => {
-            if (fsCount > 0) {
-              setOverview((prev) =>
-                prev && prev.registry.totalStudents === 0
-                  ? { ...prev, registry: { ...prev.registry, totalStudents: fsCount } }
-                  : prev
-              );
-            }
-          })
-          .catch(() => undefined),
       ]);
     } catch (err) {
       setBannerMessage({
@@ -660,30 +736,15 @@ export function AdminPage({ onBackHome }: AdminPageProps) {
     }
   }
 
-  async function handleExpireRoom(code: string) {
-    setRoomBusyCode(code);
+  async function handleExpireRoom(room: RoomLogEntry) {
+    setRoomBusyCode(room.code);
     try {
-      await adminExpireRoomInFirestore(code);
+      await adminExpireRoomInFirestore(room.code, room);
       await refreshFirestoreRooms();
     } catch (err) {
       setBannerMessage({
         kind: 'err',
-        text: err instanceof Error ? err.message : 'Failed to close room.',
-      });
-    } finally {
-      setRoomBusyCode(null);
-    }
-  }
-
-  async function handleDeleteRoom(code: string) {
-    setRoomBusyCode(code);
-    try {
-      await adminDeleteRoomInFirestore(code);
-      await refreshFirestoreRooms();
-    } catch (err) {
-      setBannerMessage({
-        kind: 'err',
-        text: err instanceof Error ? err.message : 'Failed to delete room.',
+        text: err instanceof Error ? err.message : 'Failed to force-expire room.',
       });
     } finally {
       setRoomBusyCode(null);
@@ -727,13 +788,13 @@ export function AdminPage({ onBackHome }: AdminPageProps) {
     return (
       <AdminAuthGate
         authMode={authMode}
+        emailInput={emailInput}
         passwordInput={passwordInput}
-        confirmPasswordInput={confirmPasswordInput}
         showPassword={showPassword}
         authBusy={authBusy}
         authError={authError}
+        onEmailChange={setEmailInput}
         onPasswordChange={setPasswordInput}
-        onConfirmPasswordChange={setConfirmPasswordInput}
         onToggleShowPassword={() => setShowPassword((v) => !v)}
         onSubmit={handleAuthSubmit}
         onBackHome={onBackHome}
@@ -769,6 +830,13 @@ export function AdminPage({ onBackHome }: AdminPageProps) {
       icon: MessageSquare,
       count: overview?.summary.feedbackOpen,
       highlight: (overview?.summary.feedbackOpen ?? 0) > 0,
+    },
+    {
+      id: 'errors',
+      label: 'Errors',
+      icon: AlertTriangle,
+      count: overview?.summary.unresolvedErrors,
+      highlight: (overview?.summary.unresolvedErrors ?? 0) > 0,
     },
     { id: 'activity', label: 'Visits & Audit', icon: Activity },
     { id: 'rooms', label: 'Live Rooms', icon: Radio },
@@ -950,10 +1018,12 @@ export function AdminPage({ onBackHome }: AdminPageProps) {
               size="sm"
               disabled={loadingOverview || loadingAccounts}
               onClick={() => {
-                void refreshOverview(adminToken);
                 if (isFirebaseGoogleAdmin()) {
+                  void refreshOverview();
                   void refreshRegisteredAccounts();
                   if (activeTab === 'rooms') void refreshFirestoreRooms();
+                } else {
+                  void handleConnectGoogleAdmin();
                 }
               }}
             >
@@ -994,7 +1064,54 @@ export function AdminPage({ onBackHome }: AdminPageProps) {
         )}
 
         {/* Active Tab Content */}
-        {activeTab === 'overview' && (
+        {!googleAdminConnected &&
+          (activeTab === 'overview' ||
+            activeTab === 'requests' ||
+            activeTab === 'feedback' ||
+            activeTab === 'errors' ||
+            activeTab === 'activity') && (
+            <Card>
+              <CardHeader>
+                <CardTitle>Connect Google Admin to view Firestore data</CardTitle>
+                <CardDescription>
+                  All admin logs, visits, feedback, and profile change requests are stored in
+                  Firebase Firestore.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="flex flex-col gap-4">
+                <Alert variant="info">
+                  <Shield aria-hidden="true" />
+                  <AlertTitle>Firebase Google sign-in required</AlertTitle>
+                  <AlertDescription>
+                    Sign in with your designated admin Google account (
+                    {adminSettings?.adminEmail || ADMIN_GOOGLE_EMAIL}) to load and manage Firestore
+                    records.
+                  </AlertDescription>
+                </Alert>
+                <div>
+                  <Button
+                    size="sm"
+                    disabled={googleAuthBusy}
+                    onClick={() => void handleConnectGoogleAdmin()}
+                  >
+                    {googleAuthBusy ? (
+                      <>
+                        <Spinner data-icon="inline-start" />
+                        Connecting...
+                      </>
+                    ) : (
+                      <>
+                        <Shield data-icon="inline-start" aria-hidden="true" />
+                        Connect Google Admin
+                      </>
+                    )}
+                  </Button>
+                </div>
+              </CardContent>
+            </Card>
+          )}
+
+        {activeTab === 'overview' && googleAdminConnected && (
           overview ? (
             <AdminOverviewTab overview={overview} onSelectTab={setActiveTab} />
           ) : (
@@ -1028,7 +1145,7 @@ export function AdminPage({ onBackHome }: AdminPageProps) {
           />
         )}
 
-        {activeTab === 'requests' && overview && (
+        {activeTab === 'requests' && googleAdminConnected && overview && (
           <AdminRequestsTab
             requests={overview.profileRequests}
             noteDrafts={requestNoteDrafts}
@@ -1045,7 +1162,7 @@ export function AdminPage({ onBackHome }: AdminPageProps) {
           />
         )}
 
-        {activeTab === 'feedback' && overview && (
+        {activeTab === 'feedback' && googleAdminConnected && overview && (
           <AdminFeedbackTab
             items={overview.feedback}
             noteDrafts={noteDrafts}
@@ -1059,7 +1176,22 @@ export function AdminPage({ onBackHome }: AdminPageProps) {
           />
         )}
 
-        {activeTab === 'activity' && overview && (
+        {activeTab === 'errors' && googleAdminConnected && (
+          overview ? (
+            <AdminErrorsTab
+              items={overview.clientErrors}
+              busyId={errorBusyId}
+              clearing={clearingErrors}
+              onUpdateStatus={handleUpdateClientErrorStatus}
+              onDelete={handleDeleteClientError}
+              onClearAll={handleClearClientErrors}
+            />
+          ) : (
+            <Skeleton className="h-72 w-full rounded-xl" />
+          )
+        )}
+
+        {activeTab === 'activity' && googleAdminConnected && overview && (
           <AdminActivityTab
             recentVisits={overview.recentVisits}
             accountEvents={overview.accountEvents}
@@ -1087,7 +1219,6 @@ export function AdminPage({ onBackHome }: AdminPageProps) {
             onConnectGoogleAdmin={handleConnectGoogleAdmin}
             onReloadRooms={refreshFirestoreRooms}
             onExpireRoom={handleExpireRoom}
-            onDeleteRoom={handleDeleteRoom}
           />
         )}
 

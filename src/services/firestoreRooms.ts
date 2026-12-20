@@ -835,6 +835,72 @@ export async function resetStudentPinViaEmailOtp(
   return student;
 }
 
+const cleanupInFlight = new Set<string>();
+
+async function deleteSubcollectionDocs(code: string, subName: string): Promise<void> {
+  for (let pass = 0; pass < 5; pass++) {
+    let snap;
+    try {
+      snap = await getDocs(query(collection(db, 'rooms', code, subName), limit(200)));
+    } catch {
+      return;
+    }
+    if (snap.empty) return;
+    const batch = writeBatch(db);
+    snap.docs.forEach((d) => batch.delete(d.ref));
+    try {
+      await batch.commit();
+    } catch {
+      return;
+    }
+    if (snap.size < 200) return;
+  }
+}
+
+export async function purgeExpiredRoomFirestore(
+  code: string,
+  options?: { uid?: string; requireLogUpdate?: boolean }
+): Promise<boolean> {
+  if (cleanupInFlight.has(code)) return false;
+  cleanupInFlight.add(code);
+  try {
+    let logUpdated = false;
+    try {
+      await updateDoc(doc(db, 'roomLogs', code), {
+        status: 'expired',
+        expiredAt: serverTimestamp(),
+      });
+      logUpdated = true;
+    } catch {
+      logUpdated = false;
+    }
+
+    if (options?.requireLogUpdate && !logUpdated) {
+      return false;
+    }
+
+    // Delete subcollections BEFORE deleting the parent room doc so roomExists()/isRoomExpired() remain valid.
+    await Promise.all([
+      deleteSubcollectionDocs(code, 'clips'),
+      deleteSubcollectionDocs(code, 'activities'),
+      deleteSubcollectionDocs(code, 'banned'),
+      deleteDoc(doc(db, 'rooms', code, 'board', 'main')).catch(() => undefined),
+      deleteDoc(doc(db, 'rooms', code, 'private', 'security')).catch(() => undefined),
+      options?.uid
+        ? deleteDoc(doc(db, 'rooms', code, 'claims', options.uid)).catch(() => undefined)
+        : Promise.resolve(),
+    ]);
+    await deleteSubcollectionDocs(code, 'participants');
+
+    await deleteDoc(doc(db, 'rooms', code));
+    return true;
+  } catch {
+    return false;
+  } finally {
+    cleanupInFlight.delete(code);
+  }
+}
+
 export function subscribeToLiveRooms(
   onRooms: (rooms: RoomPublicSummary[]) => void,
   onError?: (err: Error) => void
@@ -845,21 +911,29 @@ export function subscribeToLiveRooms(
     q,
     (snap) => {
       const now = Date.now();
-      const rooms: RoomPublicSummary[] = snap.docs
-        .map((d) => {
-          const data = d.data();
-          return {
-            code: String(data.code || d.id),
-            name: String(data.name || 'Clipboard Room'),
-            creatorUid: String(data.creatorUid || ''),
-            creatorZprn: String(data.creatorZprn || ''),
-            creatorName: toFirstLastName(String(data.creatorName || '')),
-            status: (data.status === 'expired' ? 'expired' : 'active') as 'active' | 'expired',
-            hasPassword: Boolean(data.hasPassword),
-            isLocked: Boolean(data.isLocked),
-            expiresAt: toMillis(data.expiresAt, now),
-          };
-        })
+      const mapped: RoomPublicSummary[] = snap.docs.map((d) => {
+        const data = d.data();
+        return {
+          code: String(data.code || d.id),
+          name: String(data.name || 'Clipboard Room'),
+          creatorUid: String(data.creatorUid || ''),
+          creatorZprn: String(data.creatorZprn || ''),
+          creatorName: toFirstLastName(String(data.creatorName || '')),
+          status: (data.status === 'expired' ? 'expired' : 'active') as 'active' | 'expired',
+          hasPassword: Boolean(data.hasPassword),
+          isLocked: Boolean(data.isLocked),
+          expiresAt: toMillis(data.expiresAt, now),
+        };
+      });
+
+      const expiredRooms = mapped.filter((r) => r.status === 'expired' || r.expiresAt <= now);
+      if (expiredRooms.length > 0) {
+        for (const r of expiredRooms) {
+          void purgeExpiredRoomFirestore(r.code, { requireLogUpdate: true });
+        }
+      }
+
+      const rooms = mapped
         .filter((r) => r.status === 'active' && r.expiresAt > now)
         .sort((a, b) => b.expiresAt - a.expiresAt);
       onRooms(rooms);
@@ -955,6 +1029,16 @@ export async function createFirestoreRoom(
       updatedByZprn: student.zprn,
       updatedByName: shortName,
       updatedAt: serverTimestamp(),
+    });
+    batch.set(doc(db, 'roomLogs', code), {
+      code,
+      name: cleanName,
+      creatorUid: uid,
+      creatorZprn: student.zprn,
+      creatorName: shortName,
+      status: 'active',
+      createdAt: serverTimestamp(),
+      expiresAt: Timestamp.fromMillis(expiresAtMs),
     });
     addActivityToBatch(batch, code, uid, student, 'created', 'created room');
     await batch.commit();
@@ -1266,12 +1350,13 @@ export function subscribeToRoom(
     doc(db, 'rooms', code),
     (snap) => {
       if (!snap.exists()) {
-        callbacks.onRoomClosed('This room no longer exists.');
+        callbacks.onRoomClosed('This room has expired or been closed.');
         return;
       }
       const d = snap.data();
       const expiresAt = toMillis(d.expiresAt, Date.now());
       if (d.status === 'expired' || expiresAt <= Date.now()) {
+        void purgeExpiredRoomFirestore(code, { uid, requireLogUpdate: true });
         callbacks.onRoomClosed('This room has expired.');
         return;
       }
@@ -1622,17 +1707,21 @@ export async function extendRoomTimerFirestore(
   const detail =
     validMinutes !== null ? `set timer ${formatTtlLabel(validMinutes)}` : 'reset timer';
 
+  const nextExpiresAt = Date.now() + nextTtlMs;
   try {
     const batch = writeBatch(db);
     batch.update(doc(db, 'rooms', room.code), {
       inactivityTtlMs: nextTtlMs,
       lastActivityAt: serverTimestamp(),
-      expiresAt: Timestamp.fromMillis(Date.now() + nextTtlMs),
+      expiresAt: Timestamp.fromMillis(nextExpiresAt),
     });
     if (uid && student) {
       addActivityToBatch(batch, room.code, uid, student, 'timer_extended', detail);
     }
     await batch.commit();
+    await updateDoc(doc(db, 'roomLogs', room.code), {
+      expiresAt: Timestamp.fromMillis(nextExpiresAt),
+    }).catch(() => undefined);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -1677,20 +1766,17 @@ export async function expireRoomNowFirestore(
   student?: StudentRecord
 ): Promise<void> {
   const path = `rooms/${code}`;
-  if (uid && student) {
-    await logRoomActivity(code, uid, student, 'expired', 'ended room');
-  }
   try {
-    await updateDoc(doc(db, 'rooms', code), {
-      status: 'expired',
-      lastActivityAt: serverTimestamp(),
-      expiresAt: serverTimestamp(),
-    });
+    const deleted = await purgeExpiredRoomFirestore(code, { uid });
+    if (!deleted && !cleanupInFlight.has(code)) {
+      // Fallback: try deleting room doc directly if log update was unavailable.
+      await deleteDoc(doc(db, 'rooms', code)).catch(() => undefined);
+    }
     if (student?.zprn) {
       removeRoomCreatorKey(student.zprn, code);
     }
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 
@@ -1915,5 +2001,86 @@ export async function createPersonalSavedTextFirestore(
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateUserSavedTextFirestore(
+  uid: string,
+  itemId: string,
+  title: string,
+  content: string
+): Promise<{ roomName: string; content: string; sizeBytes: number }> {
+  const sizeBytes = new TextEncoder().encode(content).length;
+  if (sizeBytes < 1 || sizeBytes > MAX_CLIP_BYTES || content.length > MAX_CLIP_BYTES) {
+    throw new Error(`Saved text must be between 1 and ${MAX_CLIP_BYTES} bytes.`);
+  }
+
+  const cleanTitle = title.trim().slice(0, 60) || 'Personal note';
+  const path = `users/${uid}/savedTexts/${itemId}`;
+  try {
+    await updateDoc(doc(db, 'users', uid, 'savedTexts', itemId), {
+      roomName: cleanTitle,
+      content,
+      sizeBytes,
+    });
+    return { roomName: cleanTitle, content, sizeBytes };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export interface UserPreferences {
+  theme?: 'light' | 'dark';
+  avatarId?: string;
+}
+
+const VALID_AVATAR_ID_REGEX = /^[a-z0-9-]{2,40}$/;
+
+export async function loadUserPreferences(rawZprn: string): Promise<UserPreferences | null> {
+  const zprn = rawZprn.trim().toUpperCase();
+  if (!/^[A-Z0-9]{6,20}$/.test(zprn)) return null;
+  const path = `userPreferences/${zprn}`;
+  try {
+    const snap = await getDoc(doc(db, 'userPreferences', zprn));
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    const result: UserPreferences = {};
+    if (data.theme === 'light' || data.theme === 'dark') {
+      result.theme = data.theme;
+    }
+    if (typeof data.avatarId === 'string' && VALID_AVATAR_ID_REGEX.test(data.avatarId)) {
+      result.avatarId = data.avatarId;
+    }
+    return result;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, path);
+  }
+}
+
+export async function saveUserPreferences(
+  uid: string,
+  rawZprn: string,
+  patch: UserPreferences
+): Promise<void> {
+  const zprn = rawZprn.trim().toUpperCase();
+  if (!uid || !/^[A-Z0-9]{6,20}$/.test(zprn)) return;
+  const payload: Record<string, unknown> = {
+    zprn,
+    ownerUid: uid,
+    updatedAt: serverTimestamp(),
+  };
+  if (patch.theme === 'light' || patch.theme === 'dark') {
+    payload.theme = patch.theme;
+  }
+  if (typeof patch.avatarId === 'string' && VALID_AVATAR_ID_REGEX.test(patch.avatarId)) {
+    payload.avatarId = patch.avatarId;
+  }
+  if (!('theme' in payload) && !('avatarId' in payload)) return;
+
+  const path = `userPreferences/${zprn}`;
+  try {
+    await setDoc(doc(db, 'userPreferences', zprn), payload, { merge: true });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
   }
 }

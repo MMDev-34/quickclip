@@ -1,6 +1,6 @@
 import type { FormEvent } from 'react';
 import { AlertCircle, ArrowLeft, Eye, EyeOff, Lock, Shield } from 'lucide-react';
-import { Alert, AlertDescription } from '@/src/components/ui/alert';
+import { Alert, AlertDescription, AlertTitle } from '@/src/components/ui/alert';
 import { Button } from '@/src/components/ui/button';
 import {
   Card,
@@ -18,13 +18,13 @@ import { Spinner } from '@/src/components/ui/spinner';
 
 interface AdminAuthGateProps {
   authMode: 'loading' | 'unclaimed' | 'claimed' | 'env';
+  emailInput: string;
   passwordInput: string;
-  confirmPasswordInput: string;
   showPassword: boolean;
   authBusy: boolean;
   authError: string | null;
+  onEmailChange: (value: string) => void;
   onPasswordChange: (value: string) => void;
-  onConfirmPasswordChange: (value: string) => void;
   onToggleShowPassword: () => void;
   onSubmit: (e: FormEvent) => void;
   onBackHome: () => void;
@@ -32,18 +32,18 @@ interface AdminAuthGateProps {
 
 export function AdminAuthGate({
   authMode,
+  emailInput,
   passwordInput,
-  confirmPasswordInput,
   showPassword,
   authBusy,
   authError,
+  onEmailChange,
   onPasswordChange,
-  onConfirmPasswordChange,
   onToggleShowPassword,
   onSubmit,
   onBackHome,
 }: AdminAuthGateProps) {
-  const isUnclaimed = authMode === 'unclaimed';
+  const isUnconfigured = authMode === 'unclaimed';
 
   return (
     <main className="mx-auto flex w-full max-w-md flex-col gap-5 px-4 py-14 sm:px-6 lg:py-20">
@@ -60,12 +60,12 @@ export function AdminAuthGate({
             <Shield className="size-4" strokeWidth={1.75} aria-hidden="true" />
           </div>
           <CardTitle className="text-lg font-semibold">
-            {isUnclaimed ? 'Claim admin access' : 'Admin sign in'}
+            {isUnconfigured ? 'Admin login unavailable' : 'Admin sign in'}
           </CardTitle>
           <CardDescription>
-            {isUnclaimed
-              ? 'No ADMIN_PASSCODE is configured yet. Create an initial passcode (stored hashed on the server) to unlock QuickClip administration.'
-              : 'Enter the QuickClip admin passcode to manage student accounts, bans, traffic analytics, and user feedback.'}
+            {isUnconfigured
+              ? 'No admin passcode is configured on the server yet. Passcode setup from the website is disabled.'
+              : 'Enter the configured admin email and passcode to unlock QuickClip administration.'}
           </CardDescription>
         </CardHeader>
 
@@ -77,25 +77,50 @@ export function AdminAuthGate({
               <Skeleton className="h-9 w-full" />
             </div>
           </CardContent>
+        ) : isUnconfigured ? (
+          <CardContent>
+            <Alert variant="destructive">
+              <AlertCircle aria-hidden="true" />
+              <AlertTitle>Server configuration required</AlertTitle>
+              <AlertDescription>
+                Set <code className="font-mono text-xs">ADMIN_PASSCODE</code> (and optionally{' '}
+                <code className="font-mono text-xs">ADMIN_GOOGLE_EMAIL</code>) in your server
+                environment secrets, then restart the app to sign in.
+              </AlertDescription>
+            </Alert>
+          </CardContent>
         ) : (
           <form onSubmit={onSubmit}>
             <CardContent className="flex flex-col gap-4">
               <FieldGroup>
                 <Field data-invalid={authError ? true : undefined}>
-                  <FieldLabel htmlFor="admin-passcode-input">
-                    {isUnclaimed ? 'New admin passcode' : 'Admin passcode'}
-                  </FieldLabel>
+                  <FieldLabel htmlFor="admin-email-input">Admin email</FieldLabel>
+                  <Input
+                    id="admin-email-input"
+                    type="email"
+                    autoComplete="username"
+                    required
+                    maxLength={120}
+                    value={emailInput}
+                    onChange={(e) => onEmailChange(e.target.value)}
+                    placeholder="admin@example.com"
+                    autoFocus
+                    aria-invalid={authError ? true : undefined}
+                  />
+                </Field>
+
+                <Field data-invalid={authError ? true : undefined}>
+                  <FieldLabel htmlFor="admin-passcode-input">Admin passcode</FieldLabel>
                   <InputGroup>
                     <InputGroupInput
                       id="admin-passcode-input"
                       type={showPassword ? 'text' : 'password'}
+                      autoComplete="current-password"
                       required
-                      minLength={isUnclaimed ? 8 : 1}
                       maxLength={128}
                       value={passwordInput}
                       onChange={(e) => onPasswordChange(e.target.value)}
-                      placeholder={isUnclaimed ? 'At least 8 characters' : 'Enter admin passcode'}
-                      autoFocus
+                      placeholder="Enter admin passcode"
                       aria-invalid={authError ? true : undefined}
                     />
                     <InputGroupAddon align="inline-end">
@@ -114,28 +139,10 @@ export function AdminAuthGate({
                       </Button>
                     </InputGroupAddon>
                   </InputGroup>
-                  {isUnclaimed && (
-                    <FieldDescription>
-                      Use at least 8 characters. Passcodes are never stored in plain text.
-                    </FieldDescription>
-                  )}
+                  <FieldDescription>
+                    Both the admin email and passcode must match the server configuration.
+                  </FieldDescription>
                 </Field>
-
-                {isUnclaimed && (
-                  <Field>
-                    <FieldLabel htmlFor="admin-passcode-confirm">Confirm passcode</FieldLabel>
-                    <Input
-                      id="admin-passcode-confirm"
-                      type={showPassword ? 'text' : 'password'}
-                      required
-                      minLength={8}
-                      maxLength={128}
-                      value={confirmPasswordInput}
-                      onChange={(e) => onConfirmPasswordChange(e.target.value)}
-                      placeholder="Re-enter passcode"
-                    />
-                  </Field>
-                )}
               </FieldGroup>
 
               {authError && (
@@ -156,7 +163,7 @@ export function AdminAuthGate({
                 ) : (
                   <>
                     <Lock data-icon="inline-start" aria-hidden="true" />
-                    {isUnclaimed ? 'Set passcode & open admin' : 'Unlock admin console'}
+                    Unlock admin console
                   </>
                 )}
               </Button>

@@ -211,17 +211,19 @@ export function verifyEmailVerifiedToken(token: string): EmailVerifiedTokenPaylo
 export interface AdminTokenPayload {
   kind: 'admin';
   role: 'admin';
+  email: string;
   iat: number;
   exp: number;
 }
 
 const ADMIN_TOKEN_TTL_MS = 8 * 60 * 60 * 1000;
 
-export function signAdminToken(): string {
+export function signAdminToken(email: string): string {
   const now = Date.now();
   const payload: AdminTokenPayload = {
     kind: 'admin',
     role: 'admin',
+    email: email.trim().toLowerCase(),
     iat: now,
     exp: now + ADMIN_TOKEN_TTL_MS,
   };
@@ -230,7 +232,13 @@ export function signAdminToken(): string {
 
 export function verifyAdminToken(token: string): AdminTokenPayload | null {
   const parsed = verifyScopedToken<AdminTokenPayload>(token);
-  if (!parsed || parsed.kind !== 'admin' || parsed.role !== 'admin') {
+  if (
+    !parsed ||
+    parsed.kind !== 'admin' ||
+    parsed.role !== 'admin' ||
+    typeof parsed.email !== 'string' ||
+    !parsed.email.trim()
+  ) {
     return null;
   }
   return parsed;

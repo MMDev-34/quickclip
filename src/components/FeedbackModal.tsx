@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Check, MessageSquare, Star, X } from 'lucide-react';
-import { submitUserFeedback } from '../api';
-import { mirrorFeedbackToFirestore } from '../services/firestoreAdmin';
+import { captureUserError } from '../services/errorReporter';
+import { submitFeedbackToFirestore } from '../services/firestoreAdmin';
 import type { FeedbackCategory, StudentRecord } from '../types';
 
 interface FeedbackModalProps {
@@ -68,7 +68,7 @@ export function FeedbackModal({
     setSubmitting(true);
     setError(null);
     try {
-      const result = await submitUserFeedback({
+      await submitFeedbackToFirestore({
         zprn: student?.zprn,
         senderName: senderName.trim() || student?.fullName || 'Visitor',
         senderEmail: senderEmail.trim(),
@@ -78,20 +78,9 @@ export function FeedbackModal({
         page: currentPath || '/',
       });
 
-      await mirrorFeedbackToFirestore({
-        id: result.feedback.id,
-        zprn: student?.zprn,
-        senderName: result.feedback.senderName,
-        senderEmail: result.feedback.senderEmail,
-        category,
-        message: trimmedMessage,
-        rating,
-        page: currentPath || '/',
-      });
-
       setSubmitted(true);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not send feedback.');
+      setError(captureUserError(err, 'Submit feedback', 'action'));
     } finally {
       setSubmitting(false);
     }

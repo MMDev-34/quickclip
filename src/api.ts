@@ -304,20 +304,14 @@ export async function fetchAdminAuthState(): Promise<{
   return parseJsonOrThrow(res);
 }
 
-export async function bootstrapAdminPasscodeApi(password: string): Promise<{ token: string }> {
-  const res = await fetch('/api/admin/bootstrap', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ password }),
-  });
-  return parseJsonOrThrow(res);
-}
-
-export async function loginAdminApi(password: string): Promise<{ token: string }> {
+export async function loginAdminApi(
+  email: string,
+  password: string
+): Promise<{ token: string; email: string }> {
   const res = await fetch('/api/admin/login', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ password }),
+    body: JSON.stringify({ email, password }),
   });
   return parseJsonOrThrow(res);
 }

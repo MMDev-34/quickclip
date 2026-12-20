@@ -15,18 +15,18 @@ import {
   X,
 } from 'lucide-react';
 import {
-  fetchMyProfileChangeRequests,
   sendSettingsEmailOtp,
   sendSettingsPinOtp,
-  submitProfileChangeRequest,
   verifySettingsEmailOtp,
   verifySettingsPinOtp,
 } from '../api';
 import { getStudentFullName } from '../lib/nameFormat';
+import { captureUserError, handleUserActionError } from '../services/errorReporter';
 import {
   checkFirestoreBanned,
+  fetchMyProfileChangeRequestsFromFirestore,
   lookupStudentInFirestoreRegistry,
-  mirrorProfileChangeRequestToFirestore,
+  submitProfileChangeRequestToFirestore,
 } from '../services/firestoreAdmin';
 import { getStudentAccountMeta } from '../services/firestoreRooms';
 import { StudentIdCard } from './StudentIdCard';
@@ -149,6 +149,9 @@ export function SettingsPage({
   const [reqSuccess, setReqSuccess] = useState<string | null>(null);
   const [myRequests, setMyRequests] = useState<ProfileChangeRequestItem[]>([]);
   const [loadingRequests, setLoadingRequests] = useState(false);
+  const [dismissedRequestIds, setDismissedRequestIds] = useState<string[]>([]);
+
+  const dismissedStorageKey = `qc-dismissed-requests:${student.zprn.toUpperCase()}`;
 
   const currentParts = student.fullName.trim().split(/\s+/).filter(Boolean);
   const currentFirst = student.firstName?.trim() || currentParts[0] || '';
@@ -196,11 +199,36 @@ export function SettingsPage({
   }, [pinCooldown]);
 
   useEffect(() => {
+    try {
+      const raw = localStorage.getItem(dismissedStorageKey);
+      const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+      setDismissedRequestIds(
+        Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : []
+      );
+    } catch {
+      setDismissedRequestIds([]);
+    }
+  }, [dismissedStorageKey]);
+
+  function handleDismissRequest(id: string) {
+    setDismissedRequestIds((prev) => {
+      if (prev.includes(id)) return prev;
+      const next = [...prev, id];
+      try {
+        localStorage.setItem(dismissedStorageKey, JSON.stringify(next));
+      } catch {
+        // ignore storage quota failures
+      }
+      return next;
+    });
+  }
+
+  useEffect(() => {
     let cancelled = false;
     setLoadingRequests(true);
-    fetchMyProfileChangeRequests(student.zprn)
-      .then((res) => {
-        if (!cancelled) setMyRequests(res.items);
+    fetchMyProfileChangeRequestsFromFirestore()
+      .then((items) => {
+        if (!cancelled) setMyRequests(items);
       })
       .catch(() => undefined)
       .finally(() => {
@@ -210,6 +238,8 @@ export function SettingsPage({
       cancelled = true;
     };
   }, [student.zprn]);
+
+  const visibleRequests = myRequests.filter((r) => !dismissedRequestIds.includes(r.id));
 
   function scrollToSection(id: string) {
     const el = document.getElementById(id);
@@ -247,7 +277,9 @@ export function SettingsPage({
       setEmailOtp('');
       setEmailStep('otp');
     } catch (err) {
-      setEmailError(err instanceof Error ? err.message : 'Could not send verification code.');
+      setEmailError(
+        handleUserActionError(err, 'Settings send email OTP', { allowHttp4xx: true })
+      );
     } finally {
       setEmailBusy(false);
     }
@@ -292,7 +324,9 @@ export function SettingsPage({
       setEmailCooldown(0);
       setEmailSuccess(`Email updated to ${verified.email}.`);
     } catch (err) {
-      setEmailError(err instanceof Error ? err.message : 'Could not verify code.');
+      setEmailError(
+        handleUserActionError(err, 'Settings verify email OTP', { allowHttp4xx: true })
+      );
     } finally {
       setEmailBusy(false);
     }
@@ -335,7 +369,9 @@ export function SettingsPage({
       setPinOtp('');
       setPinStep('otp');
     } catch (err) {
-      setPinError(err instanceof Error ? err.message : 'Could not send reset code.');
+      setPinError(
+        handleUserActionError(err, 'Settings send PIN reset OTP', { allowHttp4xx: true })
+      );
     } finally {
       setPinBusy(false);
     }
@@ -392,7 +428,9 @@ export function SettingsPage({
       setPinCooldown(0);
       setPinSuccess('Your 6-digit PIN has been reset.');
     } catch (err) {
-      setPinError(err instanceof Error ? err.message : 'Could not reset PIN.');
+      setPinError(
+        handleUserActionError(err, 'Settings reset PIN', { allowHttp4xx: true })
+      );
     } finally {
       setPinBusy(false);
     }
@@ -454,24 +492,7 @@ export function SettingsPage({
         return;
       }
 
-      const res = await submitProfileChangeRequest({
-        zprn: student.zprn,
-        firstName,
-        middleName,
-        surname,
-        department,
-        year,
-        reason: reqReason.trim(),
-        currentName: authFullName,
-        currentFirstName: authFirst,
-        currentMiddleName: authMiddle,
-        currentSurname: authSurname,
-        currentDepartment: authDept,
-        currentYear: authYear,
-      });
-
-      await mirrorProfileChangeRequestToFirestore({
-        id: res.request.id,
+      const created = await submitProfileChangeRequestToFirestore({
         zprn: student.zprn,
         currentName: authFullName,
         currentDepartment: authDept,
@@ -484,12 +505,12 @@ export function SettingsPage({
         reason: reqReason.trim(),
       });
 
-      setMyRequests((prev) => [res.request, ...prev]);
+      setMyRequests((prev) => [created, ...prev]);
       setReqReason('');
       setRequestOpen(false);
       setReqSuccess('Change request sent to the admin panel.');
     } catch (err) {
-      setReqError(err instanceof Error ? err.message : 'Could not submit change request.');
+      setReqError(captureUserError(err, 'Submit profile change request', 'action'));
     } finally {
       setSubmittingReq(false);
     }
@@ -502,7 +523,7 @@ export function SettingsPage({
     try {
       await onDeleteAccount();
     } catch (err) {
-      setDeleteError(err instanceof Error ? err.message : 'Could not delete account.');
+      setDeleteError(captureUserError(err, 'Delete student account', 'action'));
       setDeleting(false);
     }
   }
@@ -859,16 +880,16 @@ export function SettingsPage({
               </form>
             )}
 
-            {(loadingRequests || myRequests.length > 0) && (
+            {(loadingRequests || visibleRequests.length > 0) && (
               <div className="border-t border-[var(--qc-border)] pt-4">
                 <h3 className="text-xs font-medium text-[var(--qc-fg-secondary)]">
                   Recent requests
                 </h3>
-                {loadingRequests && myRequests.length === 0 ? (
+                {loadingRequests && visibleRequests.length === 0 ? (
                   <p className="mt-2 text-xs text-[var(--qc-fg-muted)]">Loading requests...</p>
                 ) : (
                   <div className="mt-2.5 divide-y divide-[var(--qc-border)] rounded-[10px] border border-[var(--qc-border)] bg-[var(--qc-bg)]">
-                    {myRequests.slice(0, 5).map((r) => {
+                    {visibleRequests.slice(0, 5).map((r) => {
                       const reqFullName = [
                         r.requestedFirstName,
                         r.requestedMiddleName,
@@ -876,6 +897,7 @@ export function SettingsPage({
                       ]
                         .filter(Boolean)
                         .join(' ');
+                      const canDismiss = r.status === 'approved' || r.status === 'rejected';
                       return (
                         <div
                           key={r.id}
@@ -914,6 +936,17 @@ export function SettingsPage({
                               )}
                               {r.status}
                             </span>
+                            {canDismiss && (
+                              <button
+                                type="button"
+                                onClick={() => handleDismissRequest(r.id)}
+                                aria-label="Dismiss request"
+                                className="inline-flex h-6 items-center gap-1 rounded-[6px] border border-[var(--qc-border-strong)] bg-[var(--qc-surface)] px-2 text-[11px] font-medium text-[var(--qc-fg-secondary)] hover:bg-[var(--qc-raised)] hover:text-[var(--qc-fg)] transition-colors cursor-pointer whitespace-nowrap"
+                              >
+                                <X className="h-3 w-3" aria-hidden="true" />
+                                <span>Dismiss</span>
+                              </button>
+                            )}
                           </div>
                         </div>
                       );

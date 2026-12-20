@@ -91,6 +91,13 @@ service cloud.firestore {
         request.time < roomData(roomCode).expiresAt;
     }
 
+    function isRoomExpired(roomCode) {
+      return roomExists(roomCode) && (
+        roomData(roomCode).status == 'expired' ||
+        request.time >= roomData(roomCode).expiresAt
+      );
+    }
+
     function isValidUserProfile(data, userId) {
       return data.keys().hasAll(['uid', 'zprn', 'fullName', 'department', 'year', 'updatedAt']) &&
         data.keys().hasOnly([
@@ -135,6 +142,27 @@ service cloud.firestore {
         data.lastActivityAt is timestamp &&
         data.expiresAt is timestamp &&
         data.expiresAt <= request.time + duration.value(7, 'd') + duration.value(10, 'm');
+    }
+
+    function isValidRoomLog(data, roomCode) {
+      return data.keys().hasAll([
+          'code', 'name', 'creatorUid', 'creatorZprn', 'creatorName',
+          'status', 'createdAt', 'expiresAt'
+        ]) &&
+        data.keys().hasOnly([
+          'code', 'name', 'creatorUid', 'creatorZprn', 'creatorName',
+          'status', 'createdAt', 'expiresAt', 'expiredAt'
+        ]) &&
+        isValidRoomCode(data.code) && data.code == roomCode &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+        isValidId(data.creatorUid) &&
+        isValidZprn(data.creatorZprn) &&
+        data.creatorName is string && data.creatorName.size() >= 2 && data.creatorName.size() <= 80 &&
+        data.status in ['active', 'expired'] &&
+        data.createdAt is timestamp &&
+        data.expiresAt is timestamp &&
+        data.expiresAt <= request.time + duration.value(7, 'd') + duration.value(10, 'm') &&
+        (!('expiredAt' in data) || data.expiredAt is timestamp);
     }
 
     function isValidRoomSecurity(data, roomCode) {
@@ -261,7 +289,7 @@ service cloud.firestore {
         data.roomName is string && data.roomName.size() <= 60 &&
         data.content is string && data.content.size() >= 1 && data.content.size() <= 20480 &&
         data.sizeBytes is int && data.sizeBytes >= 1 && data.sizeBytes <= 20480 &&
-        data.createdAt is timestamp && data.createdAt == request.time;
+        data.createdAt is timestamp;
     }
 
     function isValidFeedback(data, feedbackId) {
@@ -298,18 +326,20 @@ service cloud.firestore {
 
     function isValidSiteVisit(data, visitId) {
       return data.keys().hasAll(['id', 'uid', 'path', 'device', 'createdAt']) &&
-        data.keys().hasOnly(['id', 'uid', 'zprn', 'path', 'device', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'uid', 'visitorId', 'zprn', 'path', 'device', 'referrerType', 'createdAt']) &&
         isValidClipId(data.id) && data.id == visitId &&
         isValidId(data.uid) && data.uid == request.auth.uid &&
+        (!('visitorId' in data) || (data.visitorId is string && data.visitorId.size() <= 80)) &&
         (!('zprn' in data) || data.zprn == '' || isValidZprn(data.zprn)) &&
         data.path is string && data.path.size() >= 1 && data.path.size() <= 120 &&
         data.device in ['desktop', 'mobile'] &&
+        (!('referrerType' in data) || data.referrerType in ['direct', 'invite']) &&
         data.createdAt is timestamp && data.createdAt == request.time;
     }
 
     function isValidAccountEvent(data, eventId) {
       return data.keys().hasAll(['id', 'actorUid', 'eventType', 'detail', 'createdAt']) &&
-        data.keys().hasOnly(['id', 'actorUid', 'zprn', 'studentName', 'eventType', 'detail', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'actorUid', 'zprn', 'studentName', 'eventType', 'detail', 'actor', 'createdAt']) &&
         isValidClipId(data.id) && data.id == eventId &&
         isValidId(data.actorUid) && data.actorUid == request.auth.uid &&
         (!('zprn' in data) || data.zprn == '' || isValidZprn(data.zprn)) &&
@@ -319,6 +349,7 @@ service cloud.firestore {
           'account_banned', 'account_unbanned', 'account_self_deleted'
         ] &&
         data.detail is string && data.detail.size() >= 1 && data.detail.size() <= 200 &&
+        (!('actor' in data) || data.actor in ['admin', 'student', 'system']) &&
         data.createdAt is timestamp && data.createdAt == request.time;
     }
 
@@ -420,7 +451,11 @@ service cloud.firestore {
         incoming().zprn == existing().zprn &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'adminNote', 'updatedAt',
+          'requestedFirstName', 'requestedMiddleName', 'requestedSurname',
+          'requestedDepartment', 'requestedYear'
+        ]);
       allow delete: if isValidClipId(requestId) && isAdmin();
     }
 
@@ -654,8 +689,15 @@ service cloud.firestore {
       match /savedTexts/{itemId} {
         allow get, list: if isValidId(userId) && (isOwner(userId) || isAdmin());
         allow create: if isValidId(userId) && isValidClipId(itemId) && isOwner(userId) &&
-          isValidUserSavedText(incoming(), userId, itemId);
-        allow update: if false;
+          isValidUserSavedText(incoming(), userId, itemId) &&
+          incoming().createdAt == request.time;
+        allow update: if isValidId(userId) && isValidClipId(itemId) && isOwner(userId) &&
+          isValidUserSavedText(incoming(), userId, itemId) &&
+          incoming().id == existing().id &&
+          incoming().uid == existing().uid &&
+          incoming().roomCode == existing().roomCode &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['roomName', 'content', 'sizeBytes']);
         allow delete: if isValidId(userId) && isValidClipId(itemId) && (isOwner(userId) || isAdmin());
       }
     }
@@ -706,7 +748,11 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if isValidRoomCode(roomCode) && (isRoomCreator(roomCode) || isAdmin());
+      allow delete: if isValidRoomCode(roomCode) && (
+        isRoomCreator(roomCode) ||
+        isAdmin() ||
+        (isVerifiedUser() && (existing().status == 'expired' || request.time >= existing().expiresAt))
+      );
 
       match /board/{docId} {
         allow get: if isValidRoomCode(roomCode) && docId == 'main' && (
@@ -724,7 +770,9 @@ service cloud.firestore {
           isValidRoomBoard(incoming(), roomCode) &&
           incoming().roomCode == existing().roomCode &&
           (roomData(roomCode).allowParticipantPosts == true || roomData(roomCode).creatorUid == request.auth.uid);
-        allow delete: if isValidRoomCode(roomCode) && docId == 'main' && (isRoomCreator(roomCode) || isAdmin());
+        allow delete: if isValidRoomCode(roomCode) && docId == 'main' && (
+          isRoomCreator(roomCode) || isAdmin() || (isVerifiedUser() && isRoomExpired(roomCode))
+        );
       }
 
       match /private/{docId} {
@@ -738,7 +786,9 @@ service cloud.firestore {
           (incoming().creatorUid == existing().creatorUid || incoming().creatorUid == request.auth.uid) &&
           (!('creatorKeyHash' in existing()) ||
             ('creatorKeyHash' in incoming() && incoming().creatorKeyHash == existing().creatorKeyHash));
-        allow delete: if isValidRoomCode(roomCode) && docId == 'security' && (isRoomCreator(roomCode) || isAdmin());
+        allow delete: if isValidRoomCode(roomCode) && docId == 'security' && (
+          isRoomCreator(roomCode) || isAdmin() || (isVerifiedUser() && isRoomExpired(roomCode))
+        );
       }
 
       match /claims/{claimUid} {
@@ -758,7 +808,9 @@ service cloud.firestore {
               incoming().proof == get(/databases/$(database)/documents/rooms/$(roomCode)/private/security).data.creatorKeyHash
             )
           );
-        allow delete: if isValidRoomCode(roomCode) && isValidId(claimUid) && (isOwner(claimUid) || isAdmin());
+        allow delete: if isValidRoomCode(roomCode) && isValidId(claimUid) && (
+          isOwner(claimUid) || isRoomCreator(roomCode) || isAdmin() || (isVerifiedUser() && isRoomExpired(roomCode))
+        );
       }
 
       match /participants/{participantUid} {
@@ -802,8 +854,9 @@ service cloud.firestore {
               roomData(roomCode).creatorUid == participantUid &&
               incoming().diff(existing()).affectedKeys().hasOnly(['isCreator', 'online', 'lastSeenAt'])));
 
-        allow delete: if isValidRoomCode(roomCode) && isValidId(participantUid) &&
-          (isOwner(participantUid) || isRoomCreator(roomCode) || isAdmin());
+        allow delete: if isValidRoomCode(roomCode) && isValidId(participantUid) && (
+          isOwner(participantUid) || isRoomCreator(roomCode) || isAdmin() || (isVerifiedUser() && isRoomExpired(roomCode))
+        );
       }
 
       match /banned/{bannedUid} {
@@ -814,7 +867,9 @@ service cloud.firestore {
           isRoomCreator(roomCode) && bannedUid != request.auth.uid &&
           isValidBanned(incoming(), roomCode, bannedUid);
         allow update: if false;
-        allow delete: if isValidRoomCode(roomCode) && isValidId(bannedUid) && (isRoomCreator(roomCode) || isAdmin());
+        allow delete: if isValidRoomCode(roomCode) && isValidId(bannedUid) && (
+          isRoomCreator(roomCode) || isAdmin() || (isVerifiedUser() && isRoomExpired(roomCode))
+        );
       }
 
       match /clips/{clipId} {
@@ -846,8 +901,12 @@ service cloud.firestore {
           incoming().createdAt == existing().createdAt &&
           incoming().diff(existing()).affectedKeys().hasOnly(['pinned']);
 
-        allow delete: if isValidRoomCode(roomCode) && isValidClipId(clipId) &&
-          (isRoomCreator(roomCode) || isAdmin() || (isRoomMember(roomCode) && existing().authorUid == request.auth.uid));
+        allow delete: if isValidRoomCode(roomCode) && isValidClipId(clipId) && (
+          isRoomCreator(roomCode) ||
+          isAdmin() ||
+          (isRoomMember(roomCode) && existing().authorUid == request.auth.uid) ||
+          (isVerifiedUser() && isRoomExpired(roomCode))
+        );
       }
 
       match /activities/{activityId} {
@@ -860,8 +919,118 @@ service cloud.firestore {
           !isRoomBanned(roomCode) && isRoomActive(roomCode) &&
           isValidRoomActivity(incoming(), roomCode, activityId);
 
-        allow update, delete: if false;
+        allow update: if false;
+        allow delete: if isValidRoomCode(roomCode) && isValidClipId(activityId) && (
+          isRoomCreator(roomCode) || isAdmin() || (isVerifiedUser() && isRoomExpired(roomCode))
+        );
       }
+    }
+
+    match /roomLogs/{roomCode} {
+      allow get, list: if isAdmin();
+      allow create: if isValidRoomCode(roomCode) && (
+        (isAdmin() && isValidRoomLog(incoming(), roomCode)) ||
+        (isVerifiedUser() &&
+          isValidRoomLog(incoming(), roomCode) &&
+          incoming().creatorUid == request.auth.uid &&
+          incoming().status == 'active' &&
+          incoming().createdAt == request.time &&
+          roomExists(roomCode))
+      );
+      allow update: if isValidRoomCode(roomCode) &&
+        isValidRoomLog(incoming(), roomCode) &&
+        incoming().code == existing().code &&
+        incoming().name == existing().name &&
+        incoming().creatorUid == existing().creatorUid &&
+        incoming().creatorZprn == existing().creatorZprn &&
+        incoming().creatorName == existing().creatorName &&
+        incoming().createdAt == existing().createdAt && (
+          isAdmin() ||
+          (existing().creatorUid == request.auth.uid &&
+            existing().status == 'active' &&
+            incoming().status == 'active' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['expiresAt'])) ||
+          (isVerifiedUser() &&
+            existing().status == 'active' &&
+            incoming().status == 'expired' &&
+            incoming().expiredAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'expiredAt']) &&
+            (existing().creatorUid == request.auth.uid || request.time >= existing().expiresAt))
+        );
+      allow delete: if isValidRoomCode(roomCode) && isAdmin();
+    }
+
+    function isValidClientError(data, errorId) {
+      return data.keys().hasAll([
+          'id', 'uid', 'source', 'message', 'path', 'device', 'status', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'uid', 'zprn', 'studentName', 'source', 'message', 'stack',
+          'context', 'path', 'device', 'userAgent', 'status', 'createdAt', 'resolvedAt'
+        ]) &&
+        isValidClipId(data.id) && data.id == errorId &&
+        isValidId(data.uid) &&
+        (!('zprn' in data) || data.zprn == '' || isValidZprn(data.zprn)) &&
+        (!('studentName' in data) || (data.studentName is string && data.studentName.size() <= 80)) &&
+        data.source in ['boundary', 'runtime', 'promise', 'action', 'firestore'] &&
+        data.message is string && data.message.size() >= 1 && data.message.size() <= 1000 &&
+        (!('stack' in data) || (data.stack is string && data.stack.size() <= 3000)) &&
+        (!('context' in data) || (data.context is string && data.context.size() <= 160)) &&
+        data.path is string && data.path.size() >= 1 && data.path.size() <= 120 &&
+        data.device in ['desktop', 'mobile'] &&
+        (!('userAgent' in data) || (data.userAgent is string && data.userAgent.size() <= 240)) &&
+        data.status in ['new', 'resolved'] &&
+        data.createdAt is timestamp &&
+        (!('resolvedAt' in data) || data.resolvedAt is timestamp);
+    }
+
+    match /clientErrors/{errorId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidClipId(errorId) && isVerifiedUser() &&
+        isValidClientError(incoming(), errorId) &&
+        incoming().uid == request.auth.uid &&
+        incoming().status == 'new' &&
+        !('resolvedAt' in incoming()) &&
+        incoming().createdAt == request.time;
+      allow update: if isValidClipId(errorId) && isAdmin() &&
+        isValidClientError(incoming(), errorId) &&
+        incoming().id == existing().id &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'resolvedAt']);
+      allow delete: if isValidClipId(errorId) && isAdmin();
+    }
+
+    function isValidUserPreferences(data, zprn) {
+      return data.keys().hasAll(['zprn', 'ownerUid', 'updatedAt']) &&
+        data.keys().hasOnly(['zprn', 'ownerUid', 'theme', 'avatarId', 'updatedAt']) &&
+        isValidZprn(data.zprn) && data.zprn == zprn &&
+        isValidId(data.ownerUid) && data.ownerUid == request.auth.uid &&
+        (!('theme' in data) || data.theme in ['light', 'dark']) &&
+        (!('avatarId' in data) || (
+          data.avatarId is string &&
+          data.avatarId.size() >= 2 &&
+          data.avatarId.size() <= 40 &&
+          data.avatarId.matches('^[a-z0-9\\-]+$')
+        )) &&
+        data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    match /userPreferences/{zprn} {
+      allow get: if isValidZprn(zprn) && isVerifiedUser();
+      allow list: if isAdmin();
+      allow create, update: if isValidZprn(zprn) && isVerifiedUser() &&
+        isValidUserPreferences(incoming(), zprn) && (
+          !exists(/databases/$(database)/documents/studentAccounts/$(zprn)) ||
+          hasStudentPinSession(zprn)
+        );
+      allow delete: if isValidZprn(zprn) && (
+        isAdmin() ||
+        (isVerifiedUser() && existing().ownerUid == request.auth.uid && (
+          !exists(/databases/$(database)/documents/studentAccounts/$(zprn)) ||
+          hasStudentPinSession(zprn)
+        ))
+      );
     }
   }
 }

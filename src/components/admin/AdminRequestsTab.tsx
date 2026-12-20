@@ -124,7 +124,7 @@ export function AdminRequestsTab({
   onResolve,
   onDelete,
 }: AdminRequestsTabProps) {
-  const [statusFilter, setStatusFilter] = useState<'all' | ProfileChangeStatus>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | ProfileChangeStatus>('pending');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ProfileChangeRequestItem | null>(null);
@@ -175,16 +175,16 @@ export function AdminRequestsTab({
           }}
           aria-label="Filter profile change requests"
         >
-          <ToggleGroupItem value="all">
-            All
-            <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
-              {counts.all}
-            </span>
-          </ToggleGroupItem>
           <ToggleGroupItem value="pending">
             Pending
             <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
               {counts.pending}
+            </span>
+          </ToggleGroupItem>
+          <ToggleGroupItem value="all">
+            All
+            <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+              {counts.all}
             </span>
           </ToggleGroupItem>
           <ToggleGroupItem value="approved">
@@ -236,12 +236,18 @@ export function AdminRequestsTab({
                 <FileEdit aria-hidden="true" />
               </EmptyMedia>
               <EmptyTitle>
-                {hasFilters ? 'No matching requests' : 'No profile change requests'}
+                {statusFilter === 'pending' && !searchQuery.trim()
+                  ? 'No pending requests'
+                  : hasFilters
+                    ? 'No matching requests'
+                    : 'No profile change requests'}
               </EmptyTitle>
               <EmptyDescription>
-                {hasFilters
-                  ? 'Try clearing your search or switching status filters.'
-                  : 'When students request updates to their name, branch, or year from Settings, they appear here for review.'}
+                {statusFilter === 'pending' && !searchQuery.trim()
+                  ? 'All submitted requests have been reviewed. Switch to All to view past decisions.'
+                  : hasFilters
+                    ? 'Try clearing your search or switching status filters.'
+                    : 'When students request updates to their name, branch, or year from Settings, they appear here for review.'}
               </EmptyDescription>
             </EmptyHeader>
             {hasFilters && (
@@ -254,7 +260,9 @@ export function AdminRequestsTab({
                     setSearchQuery('');
                   }}
                 >
-                  Clear filters
+                  {statusFilter === 'pending' && !searchQuery.trim()
+                    ? 'View all requests'
+                    : 'Clear filters'}
                 </Button>
               </EmptyContent>
             )}

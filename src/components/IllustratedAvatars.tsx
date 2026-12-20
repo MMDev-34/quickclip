@@ -107,7 +107,7 @@ const AVATAR_MAP = new Map<string, IllustratedAvatarItem>(
   ILLUSTRATED_AVATARS.map((item) => [item.id, item])
 );
 
-const AVATAR_STORAGE_PREFIX = 'quickclip-avatar:';
+const AVATAR_CACHE = new Map<string, string>();
 export const AVATAR_CHANGE_EVENT = 'quickclip-avatar-change';
 
 export function getAvatarById(avatarId: string): IllustratedAvatarItem {
@@ -125,28 +125,19 @@ export function getDefaultAvatarIdForZprn(zprn: string): string {
 }
 
 export function loadSavedAvatarId(zprn: string): string {
-  try {
-    const saved = localStorage.getItem(`${AVATAR_STORAGE_PREFIX}${zprn.toUpperCase()}`);
-    if (saved && AVATAR_MAP.has(saved)) {
-      return saved;
-    }
-  } catch {
-    // ignore storage errors
+  const normalized = (zprn || '').trim().toUpperCase();
+  const cached = AVATAR_CACHE.get(normalized);
+  if (cached && AVATAR_MAP.has(cached)) {
+    return cached;
   }
-  return getDefaultAvatarIdForZprn(zprn);
+  return getDefaultAvatarIdForZprn(normalized);
 }
 
-export function saveAvatarId(zprn: string, avatarId: string): void {
-  const key = `${AVATAR_STORAGE_PREFIX}${zprn.toUpperCase()}`;
-  try {
-    localStorage.setItem(key, avatarId);
-  } catch {
-    // ignore storage errors
-  }
+function dispatchAvatarChange(zprn: string, avatarId: string): void {
   try {
     window.dispatchEvent(
       new CustomEvent(AVATAR_CHANGE_EVENT, {
-        detail: { zprn: zprn.toUpperCase(), avatarId },
+        detail: { zprn, avatarId },
       })
     );
   } catch {
@@ -154,8 +145,22 @@ export function saveAvatarId(zprn: string, avatarId: string): void {
   }
 }
 
+export function saveAvatarId(zprn: string, avatarId: string): void {
+  const normalized = (zprn || '').trim().toUpperCase();
+  if (!normalized || !AVATAR_MAP.has(avatarId)) return;
+  AVATAR_CACHE.set(normalized, avatarId);
+  dispatchAvatarChange(normalized, avatarId);
+}
+
+export function hydrateUserAvatar(zprn: string, avatarId: string): void {
+  const normalized = (zprn || '').trim().toUpperCase();
+  if (!normalized || !AVATAR_MAP.has(avatarId)) return;
+  AVATAR_CACHE.set(normalized, avatarId);
+  dispatchAvatarChange(normalized, avatarId);
+}
+
 export function useStudentAvatar(zprn: string): IllustratedAvatarItem {
-  const normalized = (zprn || '').toUpperCase();
+  const normalized = (zprn || '').trim().toUpperCase();
   const [avatarId, setAvatarId] = useState(() => loadSavedAvatarId(normalized));
 
   useEffect(() => {
@@ -164,23 +169,17 @@ export function useStudentAvatar(zprn: string): IllustratedAvatarItem {
     function handleCustomEvent(event: Event) {
       const detail = (event as CustomEvent<{ zprn?: string; avatarId?: string }>).detail;
       if (!detail || detail.zprn === normalized) {
-        setAvatarId(detail?.avatarId && AVATAR_MAP.has(detail.avatarId)
-          ? detail.avatarId
-          : loadSavedAvatarId(normalized));
-      }
-    }
-
-    function handleStorage(event: StorageEvent) {
-      if (event.key === `${AVATAR_STORAGE_PREFIX}${normalized}`) {
-        setAvatarId(loadSavedAvatarId(normalized));
+        setAvatarId(
+          detail?.avatarId && AVATAR_MAP.has(detail.avatarId)
+            ? detail.avatarId
+            : loadSavedAvatarId(normalized)
+        );
       }
     }
 
     window.addEventListener(AVATAR_CHANGE_EVENT, handleCustomEvent);
-    window.addEventListener('storage', handleStorage);
     return () => {
       window.removeEventListener(AVATAR_CHANGE_EVENT, handleCustomEvent);
-      window.removeEventListener('storage', handleStorage);
     };
   }, [normalized]);
 

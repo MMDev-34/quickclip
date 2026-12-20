@@ -26,6 +26,7 @@ import {
 } from '../api';
 import { DIRECT_ZPRN_LOGIN_ENABLED, saveDirectSessionStudent } from '../authMode';
 import { ensureAnonymousSession } from '../firebase';
+import { captureUserError, handleUserActionError } from '../services/errorReporter';
 import {
   checkFirestoreBanned,
   lookupStudentInFirestoreRegistry,
@@ -319,7 +320,7 @@ export function ZprnModal({
     } catch (err) {
       if (lookupSeqRef.current !== seq) return;
       if (showErrors) {
-        setError(err instanceof Error ? err.message : 'ZPRN lookup failed.');
+        setError(handleUserActionError(err, 'ZPRN lookup', { allowHttp4xx: true }));
       }
     } finally {
       if (lookupSeqRef.current === seq) {
@@ -393,7 +394,7 @@ export function ZprnModal({
           'ZPRN not found in the student registry. Please check your ZPRN or ask your admin to upload it in the Student Registry.'
         );
       } else {
-        setError(err instanceof Error ? err.message : 'ZPRN login failed.');
+        setError(handleUserActionError(err, 'Direct ZPRN login', { allowHttp4xx: true }));
       }
     } finally {
       setSubmitLoading(false);
@@ -433,7 +434,11 @@ export function ZprnModal({
         setFailedAttempts(0);
         setError('Too many incorrect attempts. Please wait 30 seconds.');
       } else {
-        setError(err instanceof Error ? err.message : 'Incorrect 6-digit PIN.');
+        setError(
+          handleUserActionError(err, 'PIN login', {
+            safeExactMessages: ['Incorrect 6-digit PIN.'],
+          })
+        );
       }
     } finally {
       setSubmitLoading(false);
@@ -482,9 +487,7 @@ export function ZprnModal({
       setError(
         status === 503
           ? 'Recovery verification is temporarily unavailable. Please contact the admin.'
-          : err instanceof Error
-            ? err.message
-            : 'Could not reset PIN.'
+          : handleUserActionError(err, 'PIN recovery reset', { allowHttp4xx: true })
       );
     } finally {
       setSubmitLoading(false);
@@ -531,9 +534,7 @@ export function ZprnModal({
       setError(
         status === 503
           ? 'Identity verification is temporarily unavailable. Please contact the admin.'
-          : err instanceof Error
-            ? err.message
-            : 'Could not verify your ZPRN and name.'
+          : handleUserActionError(err, 'Verify student identity', { allowHttp4xx: true })
       );
     } finally {
       setVerifyIdentityLoading(false);
@@ -582,7 +583,7 @@ export function ZprnModal({
       setResendCooldownUntil(Date.now() + res.cooldownSec * 1000);
       setOtpPopupOpen(true);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not send verification OTP.');
+      setError(handleUserActionError(err, 'Register send OTP', { allowHttp4xx: true }));
     } finally {
       setSendOtpLoading(false);
     }
@@ -603,7 +604,7 @@ export function ZprnModal({
       setNowMs(Date.now());
       setResendCooldownUntil(Date.now() + res.cooldownSec * 1000);
     } catch (err) {
-      setPopupError(err instanceof Error ? err.message : 'Could not resend OTP.');
+      setPopupError(handleUserActionError(err, 'Register resend OTP', { allowHttp4xx: true }));
     } finally {
       setPopupLoading(false);
     }
@@ -631,7 +632,7 @@ export function ZprnModal({
       setRegPin('');
       setRegConfirmPin('');
     } catch (err) {
-      setPopupError(err instanceof Error ? err.message : 'Invalid OTP.');
+      setPopupError(handleUserActionError(err, 'Register verify OTP', { allowHttp4xx: true }));
     } finally {
       setPopupLoading(false);
     }
@@ -665,7 +666,7 @@ export function ZprnModal({
       setOtpPopupOpen(false);
       onVerified(registeredStudent);
     } catch (err) {
-      setPopupError(err instanceof Error ? err.message : 'Registration failed.');
+      setPopupError(captureUserError(err, 'Complete student registration', 'action'));
     } finally {
       setPopupLoading(false);
     }

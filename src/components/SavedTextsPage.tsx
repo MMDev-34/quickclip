@@ -1,20 +1,38 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
 import {
   ArrowLeft,
   Check,
   Copy,
   Download,
   Maximize2,
+  Pencil,
   Plus,
   Search,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
+import { Badge } from '@/src/components/ui/badge';
+import { Button } from '@/src/components/ui/button';
+import { Card, CardContent, CardFooter, CardHeader } from '@/src/components/ui/card';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/src/components/ui/dialog';
+import { Input } from '@/src/components/ui/input';
+import { Label } from '@/src/components/ui/label';
+import { Skeleton } from '@/src/components/ui/skeleton';
+import { Textarea } from '@/src/components/ui/textarea';
 import { formatRoomCode } from '../api';
+import { captureUserError } from '../services/errorReporter';
 import {
   createPersonalSavedTextFirestore,
   deleteUserSavedTextFirestore,
+  updateUserSavedTextFirestore,
 } from '../services/firestoreRooms';
 import type { UserSavedText } from '../types';
 
@@ -56,9 +74,18 @@ function formatSavedDateTime(ts: number): string {
   });
 }
 
+function isSafeHttpUrl(raw: string): boolean {
+  try {
+    const parsed = new URL(raw.trim());
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 function detectSnippetKind(content: string): 'link' | 'code' | 'text' {
   const trimmed = content.trim();
-  if (/^https?:\/\/\S+$/i.test(trimmed)) return 'link';
+  if (/^https?:\/\/\S+$/i.test(trimmed) && isSafeHttpUrl(trimmed)) return 'link';
   if (
     /[{};]|=>|\bfunction\b|\bconst\b|\bimport\b|\bdef\b|\bclass\b|\bSELECT\b|\b#include\b|<\/?[a-z][\s\S]*>/i.test(
       trimmed
@@ -104,22 +131,21 @@ export function SavedTextsPage({
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [uploadingId, setUploadingId] = useState<string | null>(null);
   const [viewingItem, setViewingItem] = useState<UserSavedText | null>(null);
+  const [editingItem, setEditingItem] = useState<UserSavedText | null>(null);
+  const [editTitle, setEditTitle] = useState('');
+  const [editContent, setEditContent] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!viewingItem) return;
-    function onKeyDown(e: KeyboardEvent) {
-      if (e.key === 'Escape') {
-        setViewingItem(null);
-      }
-    }
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [viewingItem]);
 
   const noteBytes = useMemo(
     () => new TextEncoder().encode(noteContent).length,
     [noteContent]
+  );
+
+  const editBytes = useMemo(
+    () => new TextEncoder().encode(editContent).length,
+    [editContent]
   );
 
   const totalBytes = useMemo(
@@ -185,7 +211,7 @@ export function SavedTextsPage({
       setNoteContent('');
       setComposerOpen(false);
     } catch (err) {
-      setComposerError(err instanceof Error ? err.message : 'Could not save note.');
+      setComposerError(captureUserError(err, 'Create saved text', 'action'));
     } finally {
       setSavingNote(false);
     }
@@ -228,8 +254,8 @@ export function SavedTextsPage({
       if (viewingItem?.id === itemId) {
         setViewingItem(null);
       }
-    } catch {
-      setActionError('Could not delete saved text.');
+    } catch (err) {
+      setActionError(captureUserError(err, 'Delete saved text', 'action'));
     } finally {
       setDeletingId(null);
     }
@@ -247,11 +273,65 @@ export function SavedTextsPage({
       await onSelectForBoard(item);
       setViewingItem(null);
     } catch (err) {
-      setActionError(
-        err instanceof Error ? err.message : 'Could not upload saved text to board.'
-      );
+      setActionError(captureUserError(err, 'Upload saved text to board', 'action'));
     } finally {
       setUploadingId(null);
+    }
+  }
+
+  function openEditDialog(item: UserSavedText) {
+    setEditingItem(item);
+    setEditTitle(item.roomName || '');
+    setEditContent(item.content);
+    setEditError(null);
+    setActionError(null);
+  }
+
+  function closeEditDialog() {
+    if (savingEdit) return;
+    setEditingItem(null);
+    setEditError(null);
+  }
+
+  async function handleSaveEdit(e: FormEvent) {
+    e.preventDefault();
+    if (!editingItem || savingEdit) return;
+    if (!editContent.trim()) {
+      setEditError('Saved text cannot be empty.');
+      return;
+    }
+    if (editBytes > MAX_BYTES) {
+      setEditError(`Saved text exceeds the ${formatBytes(MAX_BYTES)} limit.`);
+      return;
+    }
+    const nextTitle = editTitle.trim().slice(0, 60) || 'Personal note';
+    if (nextTitle === (editingItem.roomName || 'Personal note') && editContent === editingItem.content) {
+      setEditingItem(null);
+      return;
+    }
+
+    setSavingEdit(true);
+    setEditError(null);
+    try {
+      const updated = await updateUserSavedTextFirestore(
+        uid,
+        editingItem.id,
+        nextTitle,
+        editContent
+      );
+      if (viewingItem?.id === editingItem.id) {
+        setViewingItem({
+          ...viewingItem,
+          roomName: updated.roomName,
+          content: updated.content,
+          sizeBytes: updated.sizeBytes,
+        });
+      }
+      setEditingItem(null);
+    } catch (err) {
+      setEditError(captureUserError(err, 'Edit saved text', 'action'));
+    } finally {
+      setSavingEdit(false);
     }
   }
 
@@ -506,18 +586,26 @@ export function SavedTextsPage({
       {/* Multi-Column Block Grid */}
       <section className="qc-enter qc-enter-delay-2 mt-6">
         {loading ? (
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
             {[0, 1, 2, 3, 4, 5].map((idx) => (
-              <div
-                key={idx}
-                className="qc-card flex h-[228px] flex-col justify-between rounded-2xl p-4"
-              >
-                <div className="space-y-3">
-                  <div className="h-4 w-32 rounded bg-[var(--qc-raised)]" />
-                  <div className="h-24 w-full rounded-[10px] bg-[var(--qc-raised)]" />
-                </div>
-                <div className="h-8 w-full rounded bg-[var(--qc-raised)]" />
-              </div>
+              <Card key={idx} className="h-[236px] overflow-hidden">
+                <CardHeader className="flex flex-row items-center justify-between gap-2 border-b border-border px-3 py-2">
+                  <Skeleton className="h-3.5 w-32" />
+                  <Skeleton className="h-6 w-6 rounded-md" />
+                </CardHeader>
+                <CardContent className="flex-1 bg-muted/35 p-3">
+                  <div className="space-y-2">
+                    <Skeleton className="h-3 w-full" />
+                    <Skeleton className="h-3 w-11/12" />
+                    <Skeleton className="h-3 w-4/5" />
+                    <Skeleton className="h-3 w-3/4" />
+                  </div>
+                </CardContent>
+                <CardFooter className="justify-between px-3 py-2">
+                  <Skeleton className="h-3 w-12" />
+                  <Skeleton className="h-6 w-20 rounded-md" />
+                </CardFooter>
+              </Card>
             ))}
           </div>
         ) : filteredItems.length === 0 ? (
@@ -558,7 +646,7 @@ export function SavedTextsPage({
             )}
           </div>
         ) : (
-          <div className="grid grid-cols-1 items-stretch gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="grid grid-cols-1 items-stretch gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
             {filteredItems.map((item) => {
               const kind = detectSnippetKind(item.content);
               const isCopied = copiedId === item.id;
@@ -566,51 +654,48 @@ export function SavedTextsPage({
               const isDeleting = deletingId === item.id;
 
               return (
-                <article
+                <Card
                   key={item.id}
-                  className="qc-card group flex flex-col justify-between rounded-2xl p-4 transition-[border-color,transform] duration-150 hover:border-[var(--qc-border-strong)] hover:-translate-y-[1px]"
+                  className="group h-[236px] overflow-hidden transition-colors duration-150 hover:border-foreground/20"
                 >
-                  <div>
-                    {/* Block Header */}
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <h3 className="truncate font-display text-sm font-medium text-[var(--qc-fg)]">
-                          {item.roomName || 'Personal note'}
-                        </h3>
-                        <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[11px] text-[var(--qc-fg-muted)]">
-                          {item.roomCode && (
-                            <>
-                              <span className="font-mono font-medium text-[var(--qc-accent)] tabular-nums">
-                                {formatRoomCode(item.roomCode)}
-                              </span>
-                              <span aria-hidden="true">·</span>
-                            </>
-                          )}
-                          <span className="capitalize">{kind}</span>
-                          <span aria-hidden="true">·</span>
-                          <span className="tabular-nums">{formatSavedDate(item.createdAt)}</span>
-                        </div>
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => setViewingItem(item)}
-                        aria-label="Open full preview"
-                        title="Open full preview"
-                        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[7px] text-[var(--qc-fg-muted)] hover:bg-[var(--qc-raised)] hover:text-[var(--qc-fg)] transition-colors cursor-pointer"
-                      >
-                        <Maximize2 className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
-                      </button>
+                  {/* Compact Title Bar */}
+                  <CardHeader className="flex flex-row items-center justify-between gap-2 border-b border-border px-3 py-2">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <h3 className="truncate font-display text-[13px] font-medium leading-none text-card-foreground">
+                        {item.roomName || 'Personal note'}
+                      </h3>
+                      {item.roomCode && (
+                        <Badge
+                          variant="info"
+                          className="px-1.5 py-0 font-mono text-[10px] tabular-nums"
+                        >
+                          {formatRoomCode(item.roomCode)}
+                        </Badge>
+                      )}
                     </div>
 
-                    {/* Block Content Preview */}
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      onClick={() => setViewingItem(item)}
+                      aria-label="Open full preview"
+                      title="Open full preview"
+                      className="size-6 shrink-0 text-muted-foreground hover:text-foreground"
+                    >
+                      <Maximize2 className="size-3" strokeWidth={1.6} aria-hidden="true" />
+                    </Button>
+                  </CardHeader>
+
+                  {/* Maximized Text Preview Area */}
+                  <CardContent className="relative min-h-0 flex-1 bg-muted/40 p-0">
                     {kind === 'link' ? (
-                      <div className="mt-3 flex h-[116px] items-center rounded-[10px] bg-[var(--qc-raised)]/80 px-3.5 py-3">
+                      <div className="flex h-full items-center px-3.5 py-2.5">
                         <a
                           href={item.content.trim()}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="font-mono text-xs leading-[1.6] text-[var(--qc-accent)] underline underline-offset-2 break-all line-clamp-4 hover:opacity-85"
+                          className="font-mono text-xs leading-[1.55] text-primary underline underline-offset-2 break-all line-clamp-6 hover:opacity-85"
                         >
                           {item.content.trim()}
                         </a>
@@ -619,221 +704,354 @@ export function SavedTextsPage({
                       <button
                         type="button"
                         onClick={() => setViewingItem(item)}
-                        className="mt-3 block h-[116px] w-full overflow-hidden rounded-[10px] bg-[var(--qc-raised)]/80 px-3.5 py-2.5 text-left transition-colors hover:bg-[var(--qc-raised)] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--qc-accent)]/40"
+                        className="block h-full w-full overflow-hidden px-3 py-2.5 text-left transition-colors hover:bg-muted/65 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/40"
                       >
-                        <pre className="font-mono text-[11.5px] leading-[1.6] text-[var(--qc-fg)] whitespace-pre-wrap break-words line-clamp-5">
+                        <pre className="font-mono text-[11.5px] leading-[1.55] text-foreground whitespace-pre-wrap break-words line-clamp-[7]">
                           {item.content}
                         </pre>
                       </button>
                     )}
-                  </div>
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-x-0 bottom-0 h-5 bg-gradient-to-t from-muted/75 to-transparent"
+                    />
+                  </CardContent>
 
-                  {/* Block Footer Actions */}
-                  <div className="mt-3.5 flex items-center justify-between gap-2 border-t border-[var(--qc-border)] pt-3">
-                    <span className="font-mono text-[11px] text-[var(--qc-fg-muted)] tabular-nums">
-                      {formatBytes(item.sizeBytes)}
+                  {/* Compact Bottom Action Bar */}
+                  <CardFooter className="justify-between gap-2 px-2.5 py-1.5">
+                    <span className="truncate font-mono text-[10.5px] text-muted-foreground tabular-nums">
+                      {formatBytes(item.sizeBytes)} · {formatSavedDate(item.createdAt)}
                     </span>
 
-                    <div className="flex items-center gap-1">
+                    <div className="flex items-center gap-1 shrink-0">
                       {uploadTarget && onSelectForBoard ? (
-                        <button
+                        <Button
                           type="button"
+                          size="xs"
                           disabled={uploadingId !== null}
                           onClick={() => void handleUploadItem(item)}
-                          className="qc-btn-accent inline-flex h-7 items-center gap-1.5 rounded-[7px] bg-[var(--qc-accent)] px-2.5 text-[11px] font-medium text-[var(--qc-accent-fg)] hover:bg-[var(--qc-accent-hover)] disabled:opacity-50 transition-colors cursor-pointer whitespace-nowrap"
+                          className="h-6 px-2 text-[11px]"
                         >
-                          <Upload className="h-3 w-3" strokeWidth={1.7} aria-hidden="true" />
+                          <Upload className="size-3" strokeWidth={1.7} aria-hidden="true" />
                           <span>
-                            {uploadingId === item.id ? 'Uploading...' : 'Upload to board'}
+                            {uploadingId === item.id ? 'Uploading...' : 'Upload'}
                           </span>
-                        </button>
+                        </Button>
                       ) : null}
 
-                      <button
+                      <Button
                         type="button"
+                        variant="outline"
+                        size="xs"
                         onClick={() => void handleCopy(item)}
-                        className="inline-flex h-7 items-center gap-1.5 rounded-[7px] border border-[var(--qc-border-strong)] bg-[var(--qc-surface)] px-2.5 text-[11px] font-medium text-[var(--qc-fg)] hover:bg-[var(--qc-raised)] transition-colors cursor-pointer whitespace-nowrap"
+                        className="h-6 px-2 text-[11px]"
                       >
                         {isCopied ? (
-                          <Check className="h-3 w-3 text-[var(--qc-positive)]" aria-hidden="true" />
+                          <Check className="size-3 text-positive" aria-hidden="true" />
                         ) : (
-                          <Copy className="h-3 w-3" strokeWidth={1.6} aria-hidden="true" />
+                          <Copy className="size-3" strokeWidth={1.6} aria-hidden="true" />
                         )}
                         <span>{isCopied ? 'Copied' : 'Copy'}</span>
-                      </button>
+                      </Button>
 
                       {!uploadTarget && (
                         <>
-                          <button
+                          <Button
                             type="button"
+                            variant="ghost"
+                            size="icon-xs"
+                            onClick={() => openEditDialog(item)}
+                            aria-label="Edit saved text"
+                            title="Edit"
+                            className="size-6 text-muted-foreground hover:text-foreground"
+                          >
+                            <Pencil className="size-3" strokeWidth={1.6} aria-hidden="true" />
+                          </Button>
+
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-xs"
                             onClick={() => handleDownload(item)}
                             aria-label="Download as text file"
                             title="Download .txt"
-                            className="inline-flex h-7 w-7 items-center justify-center rounded-[7px] text-[var(--qc-fg-muted)] hover:bg-[var(--qc-raised)] hover:text-[var(--qc-fg)] transition-colors cursor-pointer"
+                            className="size-6 text-muted-foreground hover:text-foreground"
                           >
-                            <Download className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
-                          </button>
+                            <Download className="size-3" strokeWidth={1.6} aria-hidden="true" />
+                          </Button>
 
                           {isConfirming ? (
-                            <span className="inline-flex h-7 items-center gap-1.5 rounded-[7px] border border-[var(--qc-danger)]/35 bg-[var(--qc-danger)]/10 px-2 text-[11px]">
-                              <button
+                            <span className="inline-flex h-6 items-center gap-0.5 rounded-md border border-destructive/30 bg-destructive/10 px-1">
+                              <Button
                                 type="button"
+                                variant="ghost"
+                                size="xs"
                                 disabled={isDeleting}
                                 onClick={() => void handleConfirmDelete(item.id)}
-                                className="font-semibold text-[var(--qc-danger)] hover:underline disabled:opacity-50 cursor-pointer"
+                                className="h-5 px-1.5 text-[10.5px] font-semibold text-destructive hover:bg-destructive/15 hover:text-destructive"
                               >
                                 {isDeleting ? '...' : 'Yes'}
-                              </button>
-                              <button
+                              </Button>
+                              <Button
                                 type="button"
+                                variant="ghost"
+                                size="xs"
                                 disabled={isDeleting}
                                 onClick={() => setConfirmDeleteId(null)}
-                                className="text-[var(--qc-fg-muted)] hover:text-[var(--qc-fg)] cursor-pointer"
+                                className="h-5 px-1.5 text-[10.5px] text-muted-foreground hover:text-foreground"
                               >
                                 No
-                              </button>
+                              </Button>
                             </span>
                           ) : (
-                            <button
+                            <Button
                               type="button"
+                              variant="ghost"
+                              size="icon-xs"
                               onClick={() => setConfirmDeleteId(item.id)}
                               aria-label="Delete saved text"
                               title="Delete"
-                              className="inline-flex h-7 w-7 items-center justify-center rounded-[7px] text-[var(--qc-fg-muted)] hover:bg-[var(--qc-raised)] hover:text-[var(--qc-danger)] transition-colors cursor-pointer"
+                              className="size-6 text-muted-foreground hover:text-destructive"
                             >
-                              <Trash2 className="h-3.5 w-3.5" strokeWidth={1.5} aria-hidden="true" />
-                            </button>
+                              <Trash2 className="size-3" strokeWidth={1.6} aria-hidden="true" />
+                            </Button>
                           )}
                         </>
                       )}
                     </div>
-                  </div>
-                </article>
+                  </CardFooter>
+                </Card>
               );
             })}
           </div>
         )}
       </section>
 
-      {/* Full Snippet Viewer Modal */}
-      {viewingItem && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="saved-preview-title"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setViewingItem(null);
-          }}
-        >
-          <div className="qc-enter flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[var(--qc-border-strong)] bg-[var(--qc-surface)] shadow-2xl">
-            <div className="flex items-start justify-between gap-4 border-b border-[var(--qc-border)] px-5 py-4">
-              <div className="min-w-0">
-                <h2
-                  id="saved-preview-title"
-                  className="truncate font-display text-base font-semibold text-[var(--qc-fg)]"
-                >
-                  {viewingItem.roomName || 'Personal note'}
-                </h2>
-                <div className="mt-1 flex flex-wrap items-center gap-x-2 text-xs text-[var(--qc-fg-muted)]">
+      {/* Full Snippet Preview Dialog (shadcn) */}
+      <Dialog
+        open={Boolean(viewingItem)}
+        onOpenChange={(open) => {
+          if (!open) setViewingItem(null);
+        }}
+      >
+        <DialogContent className="flex max-h-[86vh] w-[calc(100%-2rem)] max-w-2xl flex-col gap-0 overflow-hidden p-0">
+          {viewingItem && (
+            <>
+              <DialogHeader className="border-b border-border px-4 py-3 pr-11">
+                <div className="flex flex-wrap items-center gap-2">
+                  <DialogTitle className="truncate text-sm font-semibold">
+                    {viewingItem.roomName || 'Personal note'}
+                  </DialogTitle>
                   {viewingItem.roomCode && (
-                    <>
-                      <span className="font-mono font-medium text-[var(--qc-accent)] tabular-nums">
-                        {formatRoomCode(viewingItem.roomCode)}
-                      </span>
-                      <span aria-hidden="true">·</span>
-                    </>
+                    <Badge variant="info" className="px-1.5 py-0 font-mono text-[10px] tabular-nums">
+                      {formatRoomCode(viewingItem.roomCode)}
+                    </Badge>
                   )}
+                </div>
+                <DialogDescription className="flex flex-wrap items-center gap-x-1.5 text-[11px]">
                   <span className="capitalize">{detectSnippetKind(viewingItem.content)}</span>
                   <span aria-hidden="true">·</span>
                   <span className="tabular-nums">{formatSavedDateTime(viewingItem.createdAt)}</span>
                   <span aria-hidden="true">·</span>
                   <span className="font-mono tabular-nums">{formatBytes(viewingItem.sizeBytes)}</span>
-                </div>
-              </div>
+                </DialogDescription>
+              </DialogHeader>
 
-              <button
-                type="button"
-                onClick={() => setViewingItem(null)}
-                aria-label="Close preview"
-                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px] text-[var(--qc-fg-muted)] hover:bg-[var(--qc-raised)] hover:text-[var(--qc-fg)] cursor-pointer"
-              >
-                <X className="h-4 w-4" aria-hidden="true" />
-              </button>
-            </div>
-
-            <div className="flex-1 overflow-y-auto p-5">
-              {detectSnippetKind(viewingItem.content) === 'link' ? (
-                <a
-                  href={viewingItem.content.trim()}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="font-mono text-sm text-[var(--qc-accent)] underline underline-offset-2 break-all hover:opacity-85"
-                >
-                  {viewingItem.content.trim()}
-                </a>
-              ) : (
-                <pre className="rounded-[10px] border border-[var(--qc-border)] bg-[var(--qc-raised)]/70 p-4 font-mono text-xs leading-[1.65] text-[var(--qc-fg)] whitespace-pre-wrap break-words">
-                  {viewingItem.content}
-                </pre>
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--qc-border)] px-5 py-3.5">
-              <button
-                type="button"
-                disabled={deletingId === viewingItem.id}
-                onClick={() => void handleConfirmDelete(viewingItem.id)}
-                className="inline-flex h-9 items-center gap-1.5 rounded-[8px] px-3 text-xs font-medium text-[var(--qc-danger)] hover:bg-[var(--qc-danger)]/10 disabled:opacity-50 cursor-pointer"
-              >
-                <Trash2 className="h-3.5 w-3.5" strokeWidth={1.6} aria-hidden="true" />
-                <span>{deletingId === viewingItem.id ? 'Deleting...' : 'Delete'}</span>
-              </button>
-
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => handleDownload(viewingItem)}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-[8px] border border-[var(--qc-border-strong)] bg-[var(--qc-surface)] px-3.5 text-xs font-medium text-[var(--qc-fg)] hover:bg-[var(--qc-raised)] cursor-pointer"
-                >
-                  <Download className="h-3.5 w-3.5" strokeWidth={1.6} aria-hidden="true" />
-                  <span>Download .txt</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleCopy(viewingItem)}
-                  className={`inline-flex h-9 items-center gap-1.5 rounded-[8px] px-4 text-xs font-medium cursor-pointer ${
-                    uploadTarget && onSelectForBoard
-                      ? 'border border-[var(--qc-border-strong)] bg-[var(--qc-surface)] text-[var(--qc-fg)] hover:bg-[var(--qc-raised)]'
-                      : 'qc-btn-accent bg-[var(--qc-accent)] text-[var(--qc-accent-fg)] hover:bg-[var(--qc-accent-hover)]'
-                  }`}
-                >
-                  {copiedId === viewingItem.id ? (
-                    <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                  ) : (
-                    <Copy className="h-3.5 w-3.5" strokeWidth={1.6} aria-hidden="true" />
-                  )}
-                  <span>{copiedId === viewingItem.id ? 'Copied' : 'Copy text'}</span>
-                </button>
-
-                {uploadTarget && onSelectForBoard && (
-                  <button
-                    type="button"
-                    disabled={uploadingId !== null}
-                    onClick={() => void handleUploadItem(viewingItem)}
-                    className="qc-btn-accent inline-flex h-9 items-center gap-1.5 rounded-[8px] bg-[var(--qc-accent)] px-4 text-xs font-medium text-[var(--qc-accent-fg)] hover:bg-[var(--qc-accent-hover)] disabled:opacity-50 cursor-pointer"
+              <div className="min-h-[260px] flex-1 overflow-y-auto bg-muted/40 px-4 py-3">
+                {detectSnippetKind(viewingItem.content) === 'link' ? (
+                  <a
+                    href={viewingItem.content.trim()}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-mono text-sm text-primary underline underline-offset-2 break-all hover:opacity-85"
                   >
-                    <Upload className="h-3.5 w-3.5" strokeWidth={1.7} aria-hidden="true" />
-                    <span>
-                      {uploadingId === viewingItem.id ? 'Uploading...' : 'Upload to board'}
-                    </span>
-                  </button>
+                    {viewingItem.content.trim()}
+                  </a>
+                ) : (
+                  <pre className="font-mono text-xs leading-[1.6] text-foreground whitespace-pre-wrap break-words">
+                    {viewingItem.content}
+                  </pre>
                 )}
               </div>
-            </div>
-          </div>
-        </div>
-      )}
+
+              <DialogFooter className="flex-row items-center justify-between gap-2 border-t border-border bg-card px-4 py-2.5 pt-2.5 sm:justify-between">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={deletingId === viewingItem.id}
+                  onClick={() => void handleConfirmDelete(viewingItem.id)}
+                  className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                >
+                  <Trash2 className="size-3.5" strokeWidth={1.6} aria-hidden="true" />
+                  <span>{deletingId === viewingItem.id ? 'Deleting...' : 'Delete'}</span>
+                </Button>
+
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => openEditDialog(viewingItem)}
+                  >
+                    <Pencil className="size-3.5" strokeWidth={1.6} aria-hidden="true" />
+                    <span>Edit</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => handleDownload(viewingItem)}
+                  >
+                    <Download className="size-3.5" strokeWidth={1.6} aria-hidden="true" />
+                    <span>Download .txt</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    variant={uploadTarget && onSelectForBoard ? 'outline' : 'default'}
+                    size="sm"
+                    onClick={() => void handleCopy(viewingItem)}
+                  >
+                    {copiedId === viewingItem.id ? (
+                      <Check className="size-3.5" aria-hidden="true" />
+                    ) : (
+                      <Copy className="size-3.5" strokeWidth={1.6} aria-hidden="true" />
+                    )}
+                    <span>{copiedId === viewingItem.id ? 'Copied' : 'Copy text'}</span>
+                  </Button>
+
+                  {uploadTarget && onSelectForBoard && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={uploadingId !== null}
+                      onClick={() => void handleUploadItem(viewingItem)}
+                    >
+                      <Upload className="size-3.5" strokeWidth={1.7} aria-hidden="true" />
+                      <span>
+                        {uploadingId === viewingItem.id ? 'Uploading...' : 'Upload to board'}
+                      </span>
+                    </Button>
+                  )}
+                </div>
+              </DialogFooter>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Edit Saved Text Dialog (shadcn) */}
+      <Dialog
+        open={Boolean(editingItem)}
+        onOpenChange={(open) => {
+          if (!open) closeEditDialog();
+        }}
+      >
+        <DialogContent className="flex max-h-[86vh] w-[calc(100%-2rem)] max-w-2xl flex-col gap-0 overflow-hidden p-0">
+          {editingItem && (
+            <form onSubmit={handleSaveEdit} className="flex min-h-0 flex-1 flex-col">
+              <DialogHeader className="border-b border-border px-4 py-3 pr-11">
+                <div className="flex flex-wrap items-center gap-2">
+                  <DialogTitle className="text-sm font-semibold">
+                    Edit saved text
+                  </DialogTitle>
+                  {editingItem.roomCode && (
+                    <Badge variant="info" className="px-1.5 py-0 font-mono text-[10px] tabular-nums">
+                      {formatRoomCode(editingItem.roomCode)}
+                    </Badge>
+                  )}
+                </div>
+                <DialogDescription className="text-[11px]">
+                  Update the title or saved content. Changes sync immediately.
+                </DialogDescription>
+              </DialogHeader>
+
+              <div className="flex-1 space-y-3 overflow-y-auto px-4 py-3.5">
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <Label htmlFor="edit-saved-title" className="text-xs font-medium">
+                      Title
+                    </Label>
+                    <span className="font-mono text-[10.5px] text-muted-foreground tabular-nums">
+                      {editTitle.trim().length} / 60
+                    </span>
+                  </div>
+                  <Input
+                    id="edit-saved-title"
+                    type="text"
+                    maxLength={60}
+                    value={editTitle}
+                    onChange={(e) => {
+                      setEditTitle(e.target.value);
+                      if (editError) setEditError(null);
+                    }}
+                    placeholder="Personal note"
+                    className="h-9 text-sm"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <Label htmlFor="edit-saved-content" className="text-xs font-medium">
+                      Saved text
+                    </Label>
+                    <span
+                      className={`font-mono text-[10.5px] tabular-nums ${
+                        editBytes > MAX_BYTES ? 'text-destructive font-medium' : 'text-muted-foreground'
+                      }`}
+                    >
+                      {formatBytes(editBytes)} / {formatBytes(MAX_BYTES)}
+                    </span>
+                  </div>
+                  <Textarea
+                    id="edit-saved-content"
+                    rows={10}
+                    value={editContent}
+                    onChange={(e) => {
+                      setEditContent(e.target.value);
+                      if (editError) setEditError(null);
+                    }}
+                    placeholder="Write or paste text..."
+                    className="min-h-[220px] font-mono text-xs leading-[1.6]"
+                  />
+                </div>
+
+                {editError && (
+                  <p role="alert" className="text-xs font-medium text-destructive">
+                    {editError}
+                  </p>
+                )}
+              </div>
+
+              <DialogFooter className="flex-row items-center justify-end gap-2 border-t border-border bg-card px-4 py-2.5 pt-2.5">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={savingEdit}
+                  onClick={closeEditDialog}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="submit"
+                  size="sm"
+                  disabled={
+                    savingEdit ||
+                    !editContent.trim() ||
+                    editBytes > MAX_BYTES ||
+                    ((editTitle.trim().slice(0, 60) || 'Personal note') ===
+                      (editingItem.roomName || 'Personal note') &&
+                      editContent === editingItem.content)
+                  }
+                >
+                  {savingEdit ? 'Saving...' : 'Save changes'}
+                </Button>
+              </DialogFooter>
+            </form>
+          )}
+        </DialogContent>
+      </Dialog>
     </main>
   );
 }

@@ -1,8 +1,6 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import {
   Bookmark,
-  Check,
-  Copy,
   Eye,
   EyeOff,
   Lock,
@@ -107,11 +105,6 @@ function getFirstName(student: StudentRecord): string {
   return first;
 }
 
-function formatSnippetSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  return `${(bytes / 1024).toFixed(1)} KB`;
-}
-
 export function LoggedInHome({
   uid,
   student,
@@ -158,19 +151,6 @@ export function LoggedInHome({
   // Live rooms filters
   const [roomSearch, setRoomSearch] = useState('');
   const [roomFilter, setRoomFilter] = useState<RoomFilter>('all');
-  const [copiedSnippetId, setCopiedSnippetId] = useState<string | null>(null);
-
-  async function handleCopySnippet(item: UserSavedText) {
-    try {
-      await navigator.clipboard.writeText(item.content);
-      setCopiedSnippetId(item.id);
-      window.setTimeout(() => {
-        setCopiedSnippetId((curr) => (curr === item.id ? null : curr));
-      }, 1600);
-    } catch {
-      // clipboard unavailable
-    }
-  }
 
   const isOwnRoom = (r: RoomPublicSummary) =>
     r.creatorUid === uid ||
@@ -214,7 +194,6 @@ export function LoggedInHome({
   }
 
   const firstName = getFirstName(student);
-  const recentSnippets = useMemo(() => savedTexts.slice(0, 3), [savedTexts]);
 
   return (
     <main className="mx-auto max-w-[1160px] px-4 py-7 sm:px-6 lg:py-9">
@@ -580,76 +559,6 @@ export function LoggedInHome({
           </button>
         </section>
       </div>
-
-      {/* Recent Saved Snippets Quick-Copy Strip */}
-      {recentSnippets.length > 0 && (
-        <section
-          aria-label="Recent saved snippets"
-          className="qc-enter qc-enter-delay-2 mt-9"
-        >
-          <div className="flex items-baseline justify-between gap-4 border-b border-[var(--qc-border)] pb-3">
-            <h2 className="font-display text-base font-medium tracking-[-0.01em] text-[var(--qc-fg)]">
-              Recent saved texts
-            </h2>
-            <button
-              type="button"
-              onClick={() => onOpenSavedTexts(false)}
-              className="text-xs font-medium text-[var(--qc-accent)] hover:underline underline-offset-4 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              View all ({savedTexts.length})
-            </button>
-          </div>
-
-          <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-3">
-            {recentSnippets.map((item) => {
-              const copied = copiedSnippetId === item.id;
-              return (
-                <div
-                  key={item.id}
-                  className="qc-card flex flex-col justify-between rounded-xl p-4"
-                >
-                  <div className="min-w-0">
-                    <div className="flex items-center justify-between gap-2 text-xs text-[var(--qc-fg-muted)]">
-                      <span className="truncate font-medium text-[var(--qc-fg)]">
-                        {item.roomName || 'Personal snippet'}
-                      </span>
-                      <span className="font-mono tabular-nums shrink-0">
-                        {formatSnippetSize(item.sizeBytes)}
-                      </span>
-                    </div>
-                    <p className="mt-2 line-clamp-2 font-mono text-xs leading-[1.5] text-[var(--qc-fg-secondary)]">
-                      {item.content}
-                    </p>
-                  </div>
-
-                  <div className="mt-3 flex items-center justify-between gap-2 border-t border-[var(--qc-border)] pt-2.5">
-                    <span className="font-mono text-[11px] text-[var(--qc-fg-muted)] tabular-nums">
-                      {item.roomCode === 'PERSONAL' ? 'Saved locally' : formatRoomCode(item.roomCode)}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => void handleCopySnippet(item)}
-                      className="inline-flex h-7 items-center gap-1.5 rounded-[6px] border border-[var(--qc-border-strong)] bg-[var(--qc-bg)] px-2.5 text-[11px] font-medium text-[var(--qc-fg)] hover:bg-[var(--qc-raised)] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      {copied ? (
-                        <>
-                          <Check className="h-3 w-3 text-[var(--qc-positive)]" strokeWidth={2} aria-hidden="true" />
-                          <span>Copied</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="h-3 w-3" strokeWidth={1.6} aria-hidden="true" />
-                          <span>Copy</span>
-                        </>
-                      )}
-                    </button>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-      )}
 
       {/* Live Rooms Directory with Search + Segmented Filters */}
       <section id="live-rooms" className="qc-enter qc-enter-delay-2 mt-10 scroll-mt-20">

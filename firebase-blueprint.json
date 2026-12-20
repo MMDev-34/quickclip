@@ -862,6 +862,11 @@
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
+        "visitorId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80
+        },
         "zprn": {
           "type": "string",
           "minLength": 0,
@@ -875,6 +880,10 @@
         "device": {
           "type": "string",
           "enum": ["desktop", "mobile"]
+        },
+        "referrerType": {
+          "type": "string",
+          "enum": ["direct", "invite"]
         },
         "createdAt": {
           "type": "string",
@@ -926,6 +935,10 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 200
+        },
+        "actor": {
+          "type": "string",
+          "enum": ["admin", "student", "system"]
         },
         "createdAt": {
           "type": "string",
@@ -1112,6 +1125,166 @@
         }
       },
       "required": ["adminEmail", "updatedAt"]
+    },
+    "RoomLog": {
+      "title": "RoomLog",
+      "description": "Lightweight audit log entry retained for live and expired rooms after expired room documents are deleted.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 6,
+          "pattern": "^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{6}$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "creatorUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "creatorZprn": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 20,
+          "pattern": "^[A-Z0-9]{6,20}$"
+        },
+        "creatorName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "expired"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "expiredAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["code", "name", "creatorUid", "creatorZprn", "creatorName", "status", "createdAt", "expiresAt"]
+    },
+    "ClientErrorLog": {
+      "title": "ClientErrorLog",
+      "description": "Captured user-side runtime, boundary, and action errors forwarded to the admin panel without exposing raw errors to users.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "zprn": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 20
+        },
+        "studentName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "source": {
+          "type": "string",
+          "enum": ["boundary", "runtime", "promise", "action", "firestore"]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "stack": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 3000
+        },
+        "context": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 160
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "device": {
+          "type": "string",
+          "enum": ["desktop", "mobile"]
+        },
+        "userAgent": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 240
+        },
+        "status": {
+          "type": "string",
+          "enum": ["new", "resolved"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "resolvedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "uid", "source", "message", "path", "device", "status", "createdAt"]
+    },
+    "UserPreferences": {
+      "title": "UserPreferences",
+      "description": "Per-student UI preferences (theme mode and selected illustrated avatar) synced across devices by ZPRN.",
+      "type": "object",
+      "properties": {
+        "zprn": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 20,
+          "pattern": "^[A-Z0-9]{6,20}$"
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "theme": {
+          "type": "string",
+          "enum": ["light", "dark"]
+        },
+        "avatarId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 40,
+          "pattern": "^[a-z0-9\\-]+$"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["zprn", "ownerUid", "updatedAt"]
     }
   },
   "firestore": {
@@ -1141,7 +1314,11 @@
     },
     "/rooms/{roomCode}": {
       "schema": { "$ref": "#/entities/ClipboardRoom" },
-      "description": "Temporary clipboard rooms keyed by 6-character cryptographic room codes."
+      "description": "Temporary clipboard rooms keyed by 6-character cryptographic room codes. Automatically deleted when expired."
+    },
+    "/roomLogs/{roomCode}": {
+      "schema": { "$ref": "#/entities/RoomLog" },
+      "description": "Admin-readable audit logs preserving created/expired timestamps, room code, name, creator, and status."
     },
     "/rooms/{roomCode}/board/{docId}": {
       "schema": { "$ref": "#/entities/RoomBoard" },
@@ -1198,6 +1375,14 @@
     "/adminConfig/{docId}": {
       "schema": { "$ref": "#/entities/AdminSecurityConfig" },
       "description": "Singleton admin configuration storing the active verified Google admin email."
+    },
+    "/clientErrors/{errorId}": {
+      "schema": { "$ref": "#/entities/ClientErrorLog" },
+      "description": "User-side error reports readable and manageable only by administrators."
+    },
+    "/userPreferences/{zprn}": {
+      "schema": { "$ref": "#/entities/UserPreferences" },
+      "description": "Per-student theme and avatar preferences keyed by normalized uppercase ZPRN."
     }
   }
 }

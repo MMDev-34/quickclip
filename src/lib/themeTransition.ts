@@ -41,11 +41,6 @@ function applyThemeToDom(next: ThemeMode) {
   if (root.style.colorScheme !== next) {
     root.style.colorScheme = next;
   }
-  try {
-    localStorage.setItem('quickclip-theme', next);
-  } catch {
-    // ignore storage failures
-  }
 }
 
 function clearSwitchingClass() {

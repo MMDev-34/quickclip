@@ -6,6 +6,7 @@ export type AdminTab =
   | 'registry'
   | 'requests'
   | 'feedback'
+  | 'errors'
   | 'activity'
   | 'rooms'
   | 'settings';

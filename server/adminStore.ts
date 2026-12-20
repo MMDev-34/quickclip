@@ -243,14 +243,11 @@ function saveAdminConfig(config: AdminConfigFile): void {
 }
 
 export function getAdminAuthMode(): { configured: boolean; mode: 'env' | 'claimed' | 'unclaimed' } {
-  const cfg = loadAdminConfig();
-  if (cfg?.passwordUpdatedAt && cfg.salt && cfg.hash) {
-    return { configured: true, mode: 'claimed' };
-  }
   const envPass = process.env.ADMIN_PASSCODE?.trim();
   if (envPass) {
     return { configured: true, mode: 'env' };
   }
+  const cfg = loadAdminConfig();
   if (cfg?.salt && cfg.hash) {
     return { configured: true, mode: 'claimed' };
   }
@@ -280,22 +277,10 @@ export function getAdminSettingsSummary(): {
   };
 }
 
-export function bootstrapAdminPasscode(password: string): boolean {
-  const status = getAdminAuthMode();
-  if (status.mode !== 'unclaimed') {
-    return false;
-  }
-  const existing = loadAdminConfig() ?? {};
-  const { salt, hash } = hashAdminPassword(password);
-  const now = Date.now();
-  saveAdminConfig({
-    ...existing,
-    salt,
-    hash,
-    claimedAt: now,
-    passwordUpdatedAt: now,
-  });
-  return true;
+export function bootstrapAdminPasscode(_password: string): boolean {
+  // Passcode setup from the website is intentionally disabled for security.
+  // Configure ADMIN_PASSCODE in server environment secrets instead.
+  return false;
 }
 
 export function updateAdminPassword(newPassword: string): number {
@@ -324,15 +309,19 @@ export function updateAdminEmail(newEmail: string): number {
   return now;
 }
 
+export function verifyAdminLoginEmail(email: string): boolean {
+  const candidate = email.trim().toLowerCase();
+  const configured = getConfiguredAdminEmail().trim().toLowerCase();
+  if (!candidate || !configured) return false;
+  return verifyPlaintextSecretTimingSafe(candidate, configured);
+}
+
 export function verifyAdminLoginPasscode(password: string): boolean {
-  const cfg = loadAdminConfig();
-  if (cfg?.passwordUpdatedAt && cfg.salt && cfg.hash) {
-    return verifyAdminPassword(password, cfg.salt, cfg.hash);
-  }
   const envPass = process.env.ADMIN_PASSCODE?.trim();
   if (envPass) {
     return verifyPlaintextSecretTimingSafe(password, envPass);
   }
+  const cfg = loadAdminConfig();
   if (!cfg?.salt || !cfg.hash) return false;
   return verifyAdminPassword(password, cfg.salt, cfg.hash);
 }
@@ -348,9 +337,10 @@ export function recordSiteVisit(input: {
 }): VisitRecord {
   const now = Date.now();
   const dateKey = todayDateKey(now);
-  const cleanVisitor = input.visitorId.trim().slice(0, 64) || crypto.randomUUID();
-  const cleanPath = input.path.trim().slice(0, 120) || '/';
-  const cleanZprn = (input.zprn ?? '').trim().toUpperCase().slice(0, 20);
+  const cleanVisitor = input.visitorId.replace(/[\r\n\t]/g, '').trim().slice(0, 64) || crypto.randomUUID();
+  const rawPath = input.path.replace(/[\r\n\t]/g, '').trim().slice(0, 120) || '/';
+  const cleanPath = rawPath.startsWith('/') ? rawPath : `/${rawPath}`;
+  const cleanZprn = (input.zprn ?? '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 20);
 
   adminData.totalVisits += 1;
   if (!adminData.uniqueVisitorIds.includes(cleanVisitor)) {
